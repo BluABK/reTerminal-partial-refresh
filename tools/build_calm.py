@@ -1,4 +1,4 @@
-"""Build the 'calm partial' table for the reTerminal E1002 from its own stock set .
+"""Build the 'calm partial' table for the reTerminal E1002 from its own stock set.
 
 Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin
 

@@ -283,9 +283,18 @@ inline uint8_t px_prime(int x, int y) {
   if ((k = box_patch(x, y, BOX_R_X, &r, &c))) return k == 1 ? 1 : COL[r];   // right: prior, white margin
   return HOLD;
 }
+// Slot 7 of the calm table, if it is not empty, is a waveform for pixels that go from black to white only
+// (build_calm.py --white-from-black). An empty slot is 87 bytes of FF at 96 + 88 * slot.
+inline bool has_slot7(const uint8_t *t) {
+  for (int i = 0; i < 87; i++) if (t[96 + 88 * 7 + i] != 0xFF) return true;
+  return false;
+}
 inline uint8_t px_changed(int x, int y, int bx) {
   int r = 0, c = 0;
-  if (box_patch(x, y, bx, &r, &c) == 2 && r != c) return COL[c];            // only patches whose colour changes
+  if (box_patch(x, y, bx, &r, &c) == 2 && r != c) {                         // only patches whose colour changes
+    if (B != nullptr && COL[r] == 0 && COL[c] == 1 && has_slot7(B->calm)) return 7;   // black -> white
+    return COL[c];
+  }
   return HOLD;
 }
 // Replica runs the stock table, whose VCOM swing wipes every pixel on the hold code (seen in the prime step,
@@ -354,7 +363,7 @@ inline void do_dry_run() {
   bool ok = false;
   if (hw_reset() && check_chip_and_band(&temp)) {
     stock_init();
-    ok = upload_table(B->calm, "calm table", 0xFF);
+    ok = upload_table(B->calm, "calm table", has_slot7(B->calm) ? 0x9F : 0xFF);
   } else {
     ESP_LOGE(TAG, "dry run: checks failed, nothing uploaded");
   }
@@ -394,7 +403,8 @@ inline void do_custom(bool calm) {
   if (!hw_reset() || !check_chip_and_band(&temp)) { ESP_LOGE(TAG, "checks failed: no refresh"); park("checks failed"); return; }
   stock_init();
   // The replica keeps the stock border setting so that it equals the prime refresh in everything but the table's source.
-  if (!upload_table(calm ? B->calm : B->stock, name, calm ? 0xFF : 0x3F)) { park("upload check failed"); return; }
+  // Calm: the border must sit on an empty slot. FF = slot 7; 9F = slot 4 when slot 7 holds a waveform.
+  if (!upload_table(calm ? B->calm : B->stock, name, calm ? (has_slot7(B->calm) ? 0x9F : 0xFF) : 0x3F)) { park("upload check failed"); return; }
   send_frame(calm ? px_calm : px_replica);
   custom_count++;
   int took = refresh_and_power_off(calm ? 60000 : 120000);

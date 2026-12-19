@@ -86,6 +86,9 @@ VCOM swing). Their ready-made recipes refuse this table, so the builder here was
   colder bands row 2 is not charge-neutral (it is part of the slot's balance), so it is kept; in the fourth it
   is neutral but had to be kept as well for even colours (`--keep-row2`). Row 1, the shake with the VCOM
   swing, is dropped in every band.
+- Optionally (`--white-from-black=N`) slot 7 gets a shortened white waveform that the driver uses only for
+  pixels going from black to white; see "Why some calm redraws look busier than others" in
+  [testing.md](testing.md). This is the one place where a waveform differs from the vendor's.
 - It pads the front with idle frames so all slots end together.
 - The LUTC becomes one idle timeline: no VCOM swing, and the stock frame-rate code.
 - Slots 4 and 7 stay empty.

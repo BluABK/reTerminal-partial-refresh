@@ -1,11 +1,23 @@
 """Build the 'calm partial' table for the reTerminal E1002 from its own stock set.
 
-Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12]
+Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N]
 
 --keep-row2 keeps row 2 even where it is charge-neutral (see below). Use it for a range where the calm table
 leaves the new colour dependent on the old one (patches of one colour that differ in shade in the calm test).
 --keep-rows12 keeps row 1 (the shake) as well, for a range where --keep-row2 is not enough. The VCOM swing that
 accompanies the shake in the stock table is still left out, so unchanged pixels stay untouched.
+--row2-repeats A,B keeps row 2 with fewer repeats of its two pulse groups (stock: 10 and 10 or 11). Row 2 is the
+visible flicker of the changed pixels, so fewer repeats mean a calmer redraw. Only repeat counts that leave
+row 2's net charge as it is in the stock table are accepted (for 10,11 that is any A, A+1).
+--white-row3 N is an EXPERIMENT that changes the vendor's waveform: the white slot's first forming row (row 3,
+40 repeats of a short white pulse with a black kick in the 25.5 C table; it is what makes pixels that turn white
+flicker for about nine seconds) is cut to N repeats (0 drops it), and the white slot's pre-pulse is shortened by
+the charge that leaves with it, so the slot stays balanced. White may come out less clean. Test before use.
+--white-from-black=N puts that shortened white waveform (row 3 cut to N repeats) into slot 7, which the stock
+table leaves empty, and leaves the white slot itself as the vendor made it. The driver gives code 7 to pixels
+that go from black to white and code 1 to all other pixels that turn white. On our unit the short waveform gave
+a clean white from black and from blue, and a yellowish one from red (2026-12-19). With slot 7 in use the
+border must be moved to slot 4 (CDI 9F in place of FF); the driver and the test firmware do that.
 
 Idea (after epaper-lut-research's S3 "flashing partial, no shake"), adapted to this panel's row structure:
   stock slot = row 0 (balancing pre-pulse + level-0 dwell), row 1 (S/K shake, with VCOM swing in the LUTC),
@@ -59,7 +71,29 @@ for k in COLOURS:
     assert seg1 == ref1 and seg2 == ref2, f"slot {k}: rows 1/2 differ between slots"
 q_row2 = recipe.q_rows([t.slots[COLOURS[0]].rows[2]], V)
 KEEP_ROW1 = "--keep-rows12" in sys.argv[4:]
-KEEP_ROW2 = KEEP_ROW1 or abs(q_row2) >= 1e-9 or "--keep-row2" in sys.argv[4:]   # not neutral: part of the balance, so it stays
+ROW2_REP = None
+for i, a in enumerate(sys.argv[4:]):
+    if a == "--row2-repeats":
+        ROW2_REP = tuple(int(x) for x in sys.argv[5 + i].split(","))
+        assert len(ROW2_REP) == 2 and ROW2_REP[0] >= 1 and ROW2_REP[1] >= 1
+WHITE_ROW3 = None
+for i, a in enumerate(sys.argv[4:]):
+    if a == "--white-row3":
+        WHITE_ROW3 = int(sys.argv[5 + i]); assert WHITE_ROW3 >= 0
+WHITE = 1     # the white slot's colour code
+WFK = None    # --white-from-black=N
+for a in sys.argv[4:]:
+    if a.startswith("--white-from-black="):
+        WFK = int(a.split("=", 1)[1]); assert WFK >= 0 and WHITE_ROW3 is None
+WFK_SLOT = 7
+def row2_of(rows):
+    r = rows[2]
+    if ROW2_REP is None: return r
+    assert r.M == 1
+    n = s6.Row(1, ROW2_REP[0], ROW2_REP[1], list(r.phases))
+    assert abs(recipe.q_rows([n], V) - recipe.q_rows([r], V)) < 1e-9, "these repeat counts change row 2's net charge"
+    return n
+KEEP_ROW2 = KEEP_ROW1 or abs(q_row2) >= 1e-9 or "--keep-row2" in sys.argv[4:] or ROW2_REP is not None   # not neutral: part of the balance, so it stays
 
 # --- build
 tracks = {}
@@ -67,10 +101,37 @@ for k in COLOURS:
     rows = s6.live_rows(t.slots[k].rows)
     pre = s6.Row(1, 1, 0, [s6.Phase(pre_of[k][0], pre_of[k][1])] + [s6.Phase("", 0)] * 5)
     forming = rows[3:]
-    tracks[k] = [pre] + ([rows[1]] if KEEP_ROW1 else []) + ([rows[2]] if KEEP_ROW2 else []) + forming
+    if k == WHITE and WHITE_ROW3 is not None:
+        r3 = rows[3]
+        assert r3.M == 1 and r3.RA == 1 and all(s6.norm_level(p.level) == "" for p in r3.phases[:3] if p.tp), "white row 3 layout"
+        assert WHITE_ROW3 <= r3.RB and s6.norm_level(pre_of[k][0]) == "K"
+        new3 = [s6.Row(1, 1, WHITE_ROW3, list(r3.phases))] if WHITE_ROW3 else []
+        q_gone = recipe.q_rows([r3], V) - recipe.q_rows(new3, V)       # S-frames of white drive that leave
+        n_pre = pre_of[k][1] - int(round(q_gone))                     # K frames are -1 each: shorten by as many
+        assert n_pre >= 1
+        pre = s6.Row(1, 1, 0, [s6.Phase(pre_of[k][0], n_pre)] + [s6.Phase("", 0)] * 5)
+        forming = new3 + list(rows[4:])
+        print("white slot: row 3 %d -> %d repeats, pre-pulse %d -> %d frames" % (r3.RB, WHITE_ROW3, pre_of[k][1], n_pre))
+    tracks[k] = [pre] + ([rows[1]] if KEEP_ROW1 else []) + ([row2_of(rows)] if KEEP_ROW2 else []) + forming
     q_stock = recipe.q_rows(s6.live_rows(t.slots[k].rows), V)
     q_new = recipe.q_rows(tracks[k], V)
-    assert abs(q_stock - q_new) < 1e-9, f"slot {k}: charge changed {q_stock} -> {q_new}"
+    if k == WHITE and WHITE_ROW3 is not None:
+        assert abs(q_stock - q_new) <= 0.5, f"white slot: charge changed {q_stock} -> {q_new}"
+        print("white slot: net charge %.2f -> %.2f S-frames" % (q_stock, q_new))
+    else:
+        assert abs(q_stock - q_new) < 1e-9, f"slot {k}: charge changed {q_stock} -> {q_new}"
+if WFK is not None:
+    rows = s6.live_rows(t.slots[WHITE].rows); r3 = rows[3]
+    assert r3.M == 1 and r3.RA == 1 and all(s6.norm_level(p.level) == "" for p in r3.phases[:3] if p.tp), "white row 3 layout"
+    assert WFK <= r3.RB and s6.norm_level(pre_of[WHITE][0]) == "K"
+    new3 = [s6.Row(1, 1, WFK, list(r3.phases))] if WFK else []
+    n_pre = pre_of[WHITE][1] - int(round(recipe.q_rows([r3], V) - recipe.q_rows(new3, V)))
+    assert n_pre >= 1
+    tracks[WFK_SLOT] = [s6.Row(1, 1, 0, [s6.Phase(pre_of[WHITE][0], n_pre)] + [s6.Phase("", 0)] * 5)] + new3 + list(rows[4:])
+    q7, q1 = recipe.q_rows(tracks[WFK_SLOT], V), recipe.q_rows(s6.live_rows(t.slots[WHITE].rows), V)
+    assert abs(q7 - q1) <= 0.5, f"white-from-black slot: charge {q7} against the white slot's {q1}"
+    print("slot 7 = white from black: row 3 %d -> %d repeats, pre-pulse %d -> %d frames, net charge %.2f (white slot %.2f)"
+          % (r3.RB, WFK, pre_of[WHITE][1], n_pre, q7, q1))
 L_new = max(s6.rows_frames(r) for r in tracks.values())
 stock_rate = s6.val(src[6])
 assert {r["rate"] for r in s6.lutc_rows_raw(src) if r["M"] and (r["RA"] or r["RB"])} == {stock_rate}, "stock LUTC rate codes"
@@ -80,13 +141,15 @@ out = recipe.assemble(src, tracks, lutc=[(L_new, stock_rate)], right_align=True)
 d = s6.decode_table(out)
 assert s6.encode_table(d) == out
 L = d.refresh_frames()
-assert d.block_frames()["LUTC"] == L and d.block_frames()[4] == 0 and d.block_frames()[7] == 0
+assert d.block_frames()["LUTC"] == L and d.block_frames()[4] == 0 and d.block_frames()[7] == (L if WFK is not None else 0)
 assert not s6.lutc_swing_bits(out), "LUTC swings VCOM"
 assert [(v, rt, n) for v, rt, n in s6.lutc_timeline(out)] == [("0", stock_rate, L)], "LUTC timeline"
 for k in COLOURS:
+    if k == WHITE and WHITE_ROW3 is not None:
+        continue      # deliberately not the stock track; its charge was checked above and the lint checks it again
     stock = t.slots[k].rows
     want = s6.merge_segments([(s6.norm_level(pre_of[k][0]), pre_of[k][1])] +
-                             [(s6.norm_level(l), n) for r in stock[(1 if KEEP_ROW1 else 2 if KEEP_ROW2 else 3):] for l, n in r.segments()])
+                             [(s6.norm_level(l), n) for r in ([stock[1]] if KEEP_ROW1 else []) + ([row2_of(stock)] if KEEP_ROW2 else []) + list(stock[3:]) for l, n in r.segments()])
     got = s6.segments(d, k)
     if got and got[0][0] == "":
         pad = got[0][1]; got = got[1:]
@@ -105,11 +168,11 @@ open(sys.argv[3], "wb").write(out)
 print(s6.describe(out, "calm"))
 print("PWR", pwr, "| VDCS (header byte 5 decoded) 0x%02X" % s6.val(src[5]), "| stock rate code", s6.val(src[6]))
 print("row 1 (shake):", "KEPT, without its VCOM swing" if KEEP_ROW1 else "dropped")
-print("row 2:", "KEPT (its net charge is %.2f S-frames)" % q_row2 if KEEP_ROW2 else "dropped (charge-neutral)")
+print("row 2:", ("KEPT%s (its net charge is %.2f S-frames)" % (" with repeats %d,%d" % ROW2_REP if ROW2_REP else "", q_row2)) if KEEP_ROW2 else "dropped (charge-neutral)")
 for pll in (stock_rate,):
     print("refresh at PLL %02X: %s s (stock %s s)" % (pll, timing.refresh_s(out, "7.3", pll), timing.refresh_s(src, "7.3", pll)))
 for name, meas in (("nominal", None), ("measured-rails 14.98", (14.98, -14.98)), ("skewed 14.82/-14.69", (14.82, -14.69))):
-    r = lint.lint_s6(out, "7.3", pwr, stock_rate, cdi=0xFF, codes=COLOURS, busy_timeout=60, measured=meas)
+    r = lint.lint_s6(out, "7.3", pwr, stock_rate, cdi=0xFF, codes=COLOURS + ([WFK_SLOT] if WFK is not None else []), busy_timeout=60, measured=meas)
     print(name, "lint", "PASS" if r["pass"] else "FAIL", r["fail"], r["warn"])
     if meas is None:
         assert r["pass"], "lint at nominal rails must pass"

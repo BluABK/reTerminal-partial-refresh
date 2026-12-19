@@ -50,9 +50,11 @@ void E1002Calm::add_band(const char *name, const uint8_t *stock, const uint8_t *
     ESP_LOGE(TAG, "band '%s': table checksum wrong; not added", name);
     return;
   }
-  // Unchanged pixels get code 4 and the border is on slot 7: both must be empty in the calm table, and the
-  // built-in table must have them empty too (this driver was only tested on that table generation).
-  if (!slot_empty(calm, HOLD) || !slot_empty(calm, 7) || !slot_empty(stock, HOLD) || !slot_empty(stock, 7)) {
+  // Unchanged pixels get code 4, which must be an empty slot in the calm table, and the built-in table must have
+  // slots 4 and 7 empty (this driver was only tested on that table generation). Slot 7 of the calm table is
+  // either empty (the border then sits on it) or a waveform for pixels going from black to white
+  // (build_calm.py --white-from-black); the border then sits on slot 4.
+  if (!slot_empty(calm, HOLD) || !slot_empty(stock, HOLD) || !slot_empty(stock, 7)) {
     ESP_LOGE(TAG, "band '%s': slot 4 or 7 is not empty; not added", name);
     return;
   }
@@ -62,6 +64,7 @@ void E1002Calm::add_band(const char *name, const uint8_t *stock, const uint8_t *
   }
   Band &b = this->bands_[this->n_bands_];
   b.name = name; b.stock = stock; b.calm = calm; b.vdcs = vdcs; b.pll = pll; b.calm_ms = calm_ms;
+  b.white_from_black = !slot_empty(calm, 7);
   b.calm_fnv = calm_fnv;
   memcpy(b.pwr, pwr6, 6);
   this->n_bands_++;
@@ -438,7 +441,9 @@ bool E1002Calm::upload_table_(const Band *band) {
   this->cmd_(0x82, {band->vdcs});       // VDCS: the built-in table's VCOM code
   this->cmd_(0x00, {0x5F, 0xE9});       // PSR: stock value + bit 7 of byte 2 = use the register table
   this->cmd_(0x30, {band->pll});        // PLL: fixed, the stock rate
-  this->cmd_(0x50, {0xFF});             // CDI: border not driven (as Good Display's partial example)
+  // CDI: the border on an empty slot, so it is not driven. FF = slot 7 (as Good Display's partial example);
+  // 9F = slot 4 when slot 7 holds the black-to-white waveform.
+  this->cmd_(0x50, {(uint8_t) (band->white_from_black ? 0x9F : 0xFF)});
   this->cmd_(0x20, band->calm, 800);
   for (int pass = 1; pass <= 2; pass++) {
     int first;
@@ -479,8 +484,12 @@ void E1002Calm::send_frame_(bool partial) {
       uint8_t t = this->tx_[i];
       if (partial) {
         const uint8_t s = this->shown_[i];
-        const uint8_t hi = ((t ^ s) & 0xF0) ? (t >> 4) : HOLD;
-        const uint8_t lo = ((t ^ s) & 0x0F) ? (t & 0x0F) : HOLD;
+        uint8_t hi = ((t ^ s) & 0xF0) ? (t >> 4) : HOLD;
+        uint8_t lo = ((t ^ s) & 0x0F) ? (t & 0x0F) : HOLD;
+        if (this->wfk_) {            // black (0) -> white (1): the short waveform in slot 7
+          if (hi == 1 && (s >> 4) == 0) hi = 7;
+          if (lo == 1 && (s & 0x0F) == 0) lo = 7;
+        }
         t = (uint8_t) ((hi << 4) | lo);
       }
       this->wbyte_fast_(t);
@@ -568,7 +577,9 @@ bool E1002Calm::do_calm_(const Band *band) {
     this->park_("upload check failed");   // nothing was refreshed: the glass is unchanged
     return false;
   }
+  this->wfk_ = band->white_from_black;
   this->send_frame_(true);
+  this->wfk_ = false;
   int took = this->refresh_and_power_off_(60000);
   this->finish_();   // back to reset state: OTP mode, built-in table
   if (took < 0) {

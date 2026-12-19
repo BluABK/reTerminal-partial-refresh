@@ -5,7 +5,7 @@ Usage: python -I gen_driver_tables.py TOOLS_DIR OUT.h NAME=STOCK.bin,CALM.bin[,F
 TOOLS_DIR is the tools folder of github.com/jonasniesner/epaper-lut-research (its codec and timing model).
 One NAME=... argument per temperature band: the built-in table as read from the chip in that band, and the calm
 table build_calm.py made from it. FLAG is the build_calm.py option the calm table was built with, if any
-(--keep-row2 or --keep-rows12). NAME must be a C identifier (for example T25C). The header goes next to
+(--keep-row2, --keep-rows12, --row2-repeats=A,B is not supported here; --white-from-black=N). NAME must be a C identifier (for example T25C). The header goes next to
 your device YAML; it holds the panel vendor's waveform data, so keep it out of public repositories.
 """
 import hashlib, os, re, subprocess, sys, tempfile
@@ -35,7 +35,8 @@ def main():
     for spec in specs:
         name, files = spec.split("=", 1)
         sp, cp, *flags = files.split(",")
-        assert all(f in ("--keep-row2", "--keep-rows12") for f in flags), flags
+        assert all(f in ("--keep-row2", "--keep-rows12") or f.startswith("--white-from-black=") for f in flags), flags
+        wfk = any(f.startswith("--white-from-black=") for f in flags)
         assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), name
         stock, calm = open(sp, "rb").read(), open(cp, "rb").read()
         assert len(stock) == 800 and len(calm) == 800 and stock[:7] == calm[:7], name
@@ -46,15 +47,16 @@ def main():
         # Weak rails are 3.0 V + 0.1 V per code and never above the strong rails (15 V = code 120).
         assert all(0 < r <= 120 for r in rails) and 0 < vcom < 64 and 0 <= rate <= 7, (name, rails, vcom, rate)
         fs, fc = s6.decode_table(stock).block_frames(), s6.decode_table(calm).block_frames()
-        assert fs[4] == 0 and fs[7] == 0 and fc[4] == 0 and fc[7] == 0, "codes 4 (hold) and 7 must be empty slots"
+        assert fs[4] == 0 and fs[7] == 0 and fc[4] == 0 and (fc[7] == 0) != wfk, "codes 4 (hold) and 7 must be empty slots (7 holds a waveform with --white-from-black)"
         frames = fc["LUTC"]
         assert s6.lutc_timeline(calm) == [("0", rate, frames)], "calm LUTC: one timeline, no VCOM bits, stock rate"
         assert not s6.lutc_swing_bits(calm)
         assert all(fc[k] == frames for k in COLOURS) and all(fs[k] == fs["LUTC"] for k in COLOURS), (fs, fc)
-        assert all(calm[96 + 88 * k + i] == 0xFF and stock[96 + 88 * k + i] == 0xFF for k in (4, 7) for i in range(87))
+        assert all(stock[96 + 88 * k + i] == 0xFF for k in (4, 7) for i in range(87))
+        assert all(calm[96 + 88 * k + i] == 0xFF for k in ((4,) if wfk else (4, 7)) for i in range(87))
         assert bytes(8) not in calm and any(calm[:8]), "hang pattern"
         pwr = bytes([0x3F, 0x00] + rails)
-        r = lint.lint_s6(calm, "7.3", pwr, rate, cdi=0xFF, codes=COLOURS, busy_timeout=60, measured=None)
+        r = lint.lint_s6(calm, "7.3", pwr, rate, cdi=0xFF, codes=COLOURS + ((7,) if wfk else ()), busy_timeout=60, measured=None)
         assert r["pass"], r["fail"]
         # The pairing: the calm table must be exactly what build_calm.py makes from this built-in table.
         with tempfile.TemporaryDirectory() as td:

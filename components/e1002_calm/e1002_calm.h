@@ -47,6 +47,7 @@ struct Band {
   uint8_t pll;            // the built-in table's rate code (fixed frame rate)
   uint32_t calm_ms;       // expected refresh time of the calm table
   uint32_t calm_fnv;      // FNV-1a of the calm table
+  bool white_from_black;  // slot 7 of the calm table holds a waveform for pixels going from black to white
 };
 
 class E1002Calm : public display::DisplayBuffer {
@@ -135,6 +136,7 @@ class E1002Calm : public display::DisplayBuffer {
   int max_partials_{8};
   int max_changed_percent_{40};
   bool full_on_band_change_{false};
+  bool wfk_{false};              // task: this frame uses slot 7 for black -> white
   bool deep_sleep_{false};
 
   Band bands_[MAX_BANDS];

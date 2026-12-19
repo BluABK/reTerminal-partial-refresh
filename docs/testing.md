@@ -153,6 +153,36 @@ model, always on the short side.
 - **In use:** with all five tables the dashboard does calm redraws at a chip temperature of 22.5 to 25.0 °C,
   where it did full ones before.
 
+### Why some calm redraws look busier than others, and a waveform for black to white
+
+An hour of webcam video (10 frames a second) of the dashboard, 61 calm redraws, all in the warmest band:
+
+- **Pixels that turn black change once**, smoothly. A redraw that only adds black (the clock going from 7 to
+  8) is barely visible.
+- **Pixels that turn white flicker**: they jump to light grey, pulse about ten times over twelve seconds, rest
+  at a mid grey for three seconds and then settle. That is the vendor's white waveform (row 3: 40 short white
+  pulses, each followed by a black kick; row 4: five longer ones; a pause; a final push). A redraw that erases
+  a lot of black (0 to 1) shows it on five times as many pixels. Colours pulse in the same way.
+
+The white waveform is long because it has to bring white up from any colour. Tested with the colour-patch
+boxes: a white waveform without row 3, and with the pre-pulse shortened from 141 to 60 frames so the charge
+still balances, gives the same white from black and from blue as the full one, and a clearly yellowish white
+from red.
+
+So the short waveform is used for one transition only. `build_calm.py --white-from-black=0` puts it in slot 7,
+which the built-in table leaves empty, and leaves slot 1 (white) as it is. The driver gives code 7 to pixels
+going from black to white and code 1 to every other pixel that turns white, and moves the border from slot 7
+to slot 4 (CDI `9F`). Results on the test unit, warmest band:
+
+- colour-patch test: the white stripe is even from all five starting colours;
+- on the dashboard, the clock's pixels going from black to white now make three brightness changes (up, a
+  dip during the pause, up) where they made ten or more;
+- the redraw time is unchanged (19.4 s): the short waveform waits at the start, so those pixels stay black for
+  the first eleven seconds and turn white in the last eight.
+
+Not done: the same for the four colder bands (their tables have a different row layout), and a short waveform
+for any other transition.
+
 ## What has not been tested
 
 - **More than 125 calm redraws without a full one**, and more than 30 under controlled light. Neither run

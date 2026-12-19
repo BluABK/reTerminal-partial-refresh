@@ -37,10 +37,11 @@ whole-screen voltage swing are dropped.
 |---|---|
 | [components/e1002_calm/](components/e1002_calm/) | The ESPHome display driver (external component) |
 | [examples/reterminal-example.yaml](examples/reterminal-example.yaml) | A small config that uses it |
+| [examples/dashboard/](examples/dashboard/) | A full dashboard page (clock, rooms, weather from MET Norway / Yr, graphs) with its Home Assistant side |
 | [firmware/probe/](firmware/probe/) | Read-only firmware that reads the chip's revision, temperature and built-in table |
 | [firmware/waveform-test/](firmware/waveform-test/) | Test firmware: four steps from "upload and read back" to one custom refresh |
 | [tools/](tools/) | Table extraction, the custom-table builder, header generators, camera comparison |
-| [docs/](docs/) | How it works, measurements, safety, step-by-step guide, driver reference, test results |
+| [docs/](docs/) | How it works, measurements, safety, step-by-step guide, driver reference, test results, page design |
 
 ## Documentation
 
@@ -50,6 +51,7 @@ whole-screen voltage swing are dropped.
 4. [docs/recreate.md](docs/recreate.md): doing it on your own unit, step by step.
 5. [docs/driver.md](docs/driver.md): configuring and using the driver.
 6. [docs/testing.md](docs/testing.md): how the results were checked, and how to check yours.
+7. [docs/page-design.md](docs/page-design.md): what a page should look like when only changed pixels are redrawn, with a full dashboard example.
 
 ## Short version of how to use it
 

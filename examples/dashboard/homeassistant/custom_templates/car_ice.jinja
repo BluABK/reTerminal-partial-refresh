@@ -1,0 +1,29 @@
+{#- Ice on a car parked in the open: a rough model, shared by the sensors in packages/car_ice.yaml.
+    On HA: /config/custom_templates/car_ice.jinja (reload: action homeassistant.reload_custom_templates).
+
+    Glass under an open sky radiates heat away and gets colder than the air: by about 4 °C on a clear, calm
+    night, about 0.5 °C under full cloud, and less the more wind there is (wind keeps it at air temperature).
+    These figures are textbook rules of thumb, not measured on this car. -#}
+{%- macro glass(t, cloud, wind) -%}
+{{ (t | float) - (0.5 + 3.5 * (1 - (cloud | float(100)) / 100) ** 1.5) / (1 + ((wind | float(0)) / 3) ** 2) }}
+{%- endmacro -%}
+
+{#- Chance (0..1) that ice forms during one hour.
+    spread: the forecast's 10 % to 90 % temperature range (how unsure the temperature is).
+    wet: the car is wet from rain (then it only has to freeze). snow: chance of snow falling on it (0..1).
+    Dry glass needs moisture from the air: it frosts when it is colder than the dew point; the chance falls
+    to zero when the glass is 3 °C or more above the dew point. -#}
+{%- macro hour_risk(t, dew, cloud, wind, spread, wet, snow) -%}
+{%- set g = glass(t, cloud, wind) | float -%}
+{%- set sigma = [0.8, (spread | float(2)) / 2.56] | max -%}
+{%- set below_zero = 1 / (1 + e ** ([[1.7 * g / sigma, 40] | min, -40] | max)) -%}
+{%- set moist = 1 if wet else ([0, [1, 1 - (g - (dew | float(g - 5))) / 3] | min] | max) -%}
+{{ [below_zero * moist, snow | float(0)] | max | round(3) }}
+{%- endmacro -%}
+
+{#- How much of the ice already on the car is still there after this hour: all of it while the glass stays
+    at or below +0.5 °C, half up to +2 °C, none above that. -#}
+{%- macro keep(t, cloud, wind) -%}
+{%- set g = glass(t, cloud, wind) | float -%}
+{{ 0 if g > 2 else (0.5 if g > 0.5 else 1) }}
+{%- endmacro -%}

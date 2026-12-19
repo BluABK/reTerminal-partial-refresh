@@ -1,0 +1,102 @@
+# Will the car need de-icing? For a car parked outside under open sky.
+# Put it in /config/packages/, with custom_templates/car_ice.jinja in /config/custom_templates/ (the model
+# and its assumptions). Needs packages/yr.yaml. An estimate from rules of thumb, not a measurement: tune it
+# against what you find on your own car.
+#
+#   sensor.car_ice_now          chance in % that there is ice on the car right now. Built up every 15 minutes
+#                               from what was observed (so a cold spell at 03:00 still counts at 07:00) and
+#                               taken down again when it thaws.
+#   sensor.car_icing_at_departure  the same, carried forward through the forecast to the next departure.
+#   input_datetime.car_departure   when the car is next needed (time of day).
+
+input_datetime:
+  car_departure:
+    name: Car departure
+    has_date: false
+    has_time: true
+    icon: mdi:car-clock
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 30
+      - trigger: homeassistant
+        event: start
+    variables:
+      fc: "{{ state_attr('sensor.yr_forecast', 'time') is not none }}"
+      # the colder of MET's observation-based value and your own outdoor sensor
+      t_now: >-
+        {{ [states('sensor.yr_temperature'), states('sensor.example_outdoor_temperature')] | map('float', none)
+           | reject('none') | list | min | default(none) }}
+      rate: "{{ states('sensor.yr_rain_rate') | float(0) }}"
+    conditions:
+      - condition: template
+        value_template: "{{ fc and t_now is not none }}"
+    sensor:
+      - name: Car ice now
+        unique_id: car_ice_now
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:car-windshield
+        state: >-
+          {% from 'car_ice.jinja' import hour_risk, keep %}
+          {% set a = states.sensor.yr_forecast.attributes %}
+          {% set last = this.attributes.last_rain | default(none) if this is defined and this.attributes is defined else none %}
+          {% set wet = rate > 0 or (last is not none and last and (now() - as_datetime(last)).total_seconds() < 3 * 3600) %}
+          {% set snow = 0.9 if rate > 0 and t_now <= 0.5 else 0 %}
+          {% set wind = states('sensor.yr_wind_speed') | float(a.wind_speed[0]) %}
+          {% set r = hour_risk(t_now, a.dew_point[0], a.cloud_cover[0], wind, 1.0, wet, snow) | float(0) %}
+          {% set k = keep(t_now, a.cloud_cover[0], wind) | float(1) %}
+          {% set prev = (this.state | float(0)) / 100 if this is defined else 0 %}
+          {{ ([prev * k, r] | max * 100) | round(0) }}
+        attributes:
+          last_rain: >-
+            {% if rate > 0 %}{{ now().isoformat() }}{% elif this is defined and this.attributes is defined %}{{ this.attributes.last_rain | default('') }}{% endif %}
+          glass_temperature: >-
+            {% from 'car_ice.jinja' import glass %}
+            {{ glass(t_now, state_attr('sensor.yr_forecast', 'cloud_cover')[0], states('sensor.yr_wind_speed') | float(0)) | float | round(1) }}
+          air_temperature: "{{ t_now }}"
+
+  - sensor:
+      - name: Car icing at departure
+        unique_id: car_icing_at_departure
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:car-defrost-front
+        availability: "{{ state_attr('sensor.yr_forecast', 'time') is not none and has_value('input_datetime.car_departure') }}"
+        state: >-
+          {% from 'car_ice.jinja' import hour_risk, keep %}
+          {% set a = states.sensor.yr_forecast.attributes %}
+          {% set dep = today_at(states('input_datetime.car_departure')) %}
+          {% if dep < now() %}{% set dep = dep + timedelta(days=1) %}{% endif %}
+          {% set ns = namespace(ice=states('sensor.car_ice_now') | float(0) / 100) %}
+          {% for i in range(a.time | count) if as_datetime(a.time[i]) < dep and as_datetime(a.time[i]) > now() - timedelta(hours=1) %}
+            {% set lo = [0, i - 2] | max %}
+            {% set wet = (a.precipitation[lo:i + 1] | map('float', 0) | sum) > 0.2 %}
+            {% set snow = (a.precipitation_probability[i] | float(0)) / 100 * 0.9
+               if (a.precipitation[i] | float(0)) > 0.1 and (a.temperature[i] | float(5)) <= 0.5 else 0 %}
+            {% set r = hour_risk(a.temperature[i], a.dew_point[i], a.cloud_cover[i], a.wind_speed[i],
+                                 (a.temperature_high[i] | float(1)) - (a.temperature_low[i] | float(-1)), wet, snow) | float(0) %}
+            {% set ns.ice = [ns.ice * (keep(a.temperature[i], a.cloud_cover[i], a.wind_speed[i]) | float(1)), r] | max %}
+          {% endfor %}
+          {{ (ns.ice * 100) | round(0) }}
+        attributes:
+          departure: >-
+            {% set dep = today_at(states('input_datetime.car_departure')) %}
+            {{ (dep + timedelta(days=1) if dep < now() else dep).isoformat() }}
+          # coldest the glass is expected to get before then
+          coldest_glass: >-
+            {% from 'car_ice.jinja' import glass %}
+            {% set a = states.sensor.yr_forecast.attributes %}
+            {% set dep = today_at(states('input_datetime.car_departure')) %}
+            {% if dep < now() %}{% set dep = dep + timedelta(days=1) %}{% endif %}
+            {% set ns = namespace(g=[]) %}
+            {% for i in range(a.time | count) if as_datetime(a.time[i]) < dep and as_datetime(a.time[i]) > now() - timedelta(hours=1) %}
+            {% set ns.g = ns.g + [glass(a.temperature[i], a.cloud_cover[i], a.wind_speed[i]) | float] %}{% endfor %}
+            {{ ns.g | min | round(1) if ns.g else none }}
+      # For the e-ink display: "percent,HH:MM".
+      - name: Car icing text
+        unique_id: car_icing_text
+        icon: mdi:monitor-dashboard
+        state: "{{ states('sensor.car_icing_at_departure') | float(-1) | round(0) | int }},{{ states('input_datetime.car_departure')[:5] }}"

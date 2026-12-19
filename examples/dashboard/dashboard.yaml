@@ -1,0 +1,779 @@
+# A full dashboard page for the Seeed reTerminal E1002 with the e1002_calm display driver: large clock and
+# date, the display's own temperature and humidity, six rooms, mould risk, plants (left); outside now with
+# weather from MET Norway / Yr, rain in the next 90 minutes, the next 24 hours, air quality and UV (right).
+# What it looks like and why it is built this way: docs/page-design.md.
+#
+# It redraws every minute (the clock), and each redraw changes only the pixels that differ. A normal full
+# redraw happens on the green button or "Full refresh" in HA, after a restart, and when one of the driver's
+# checks fails.
+#
+# Needs:
+# - e1002_tables.h next to this file, generated from YOUR panel's own waveform table (docs/recreate.md);
+# - components/e1002_calm next to this file as components/e1002_calm (or point `path:` at it);
+# - the entities named sensor.example_* below, replaced by your own;
+# - the weather text entities (sensor.yr_*, sensor.car_icing_text) from the Home Assistant packages in
+#   homeassistant/ beside this file. Without them those parts of the page say "no data" or stay empty.
+#
+# Pins (Seeed's wiki for the reTerminal E series): buttons GPIO3 (green), GPIO4 (right), GPIO5 (left), all
+# active low; battery ADC GPIO1 behind a 1:2 divider, enabled by GPIO21; I2C SDA GPIO19, SCL GPIO20 with the
+# SHT4x at 0x44.
+#
+# Secrets (secrets.yaml): wifi_ssid, wifi_password, api_key, ota_password, ap_password.
+
+esphome:
+  name: reterminal-dashboard
+  friendly_name: reTerminal dashboard
+  min_version: 2025.11.1
+  includes:
+    - e1002_tables.h
+  on_boot:
+    priority: 600
+    then:
+      - output.turn_on: battery_enable
+      - lambda: e1002_tables::register_bands(id(epaper));   # before the display's setup
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [e1002_calm]
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  task_log_buffer_size: 4096B   # the display driver logs from its own task
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # If it cannot join (wrong or changed details), it opens its own hotspot "reTerminal Fallback"
+  # after a minute; join it from a phone and enter the Wi-Fi details again, no USB needed.
+  ap:
+    ssid: reTerminal Fallback
+    password: !secret ap_password
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time:
+      # The clock: redraw as each minute begins ("Redraw every minute" switch). Not before the first page
+      # after a restart, which waits for values from HA (see the interval below).
+      - seconds: 0
+        then:
+          - if:
+              condition:
+                and:
+                  - switch.is_on: minute_redraw
+                  - lambda: return id(has_drawn);
+              then:
+                - script.execute: redraw
+
+# --- When to redraw ---------------------------------------------------------------
+
+globals:
+  - id: drawn_values      # the values on screen now (see take_values for the order)
+    type: std::vector<float>
+  - id: current_values
+    type: std::vector<float>
+  - id: last_draw_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: has_drawn
+    type: bool
+    initial_value: 'false'
+
+script:
+  # Collect what the page shows: 8 temperatures, 8 humidities, 2 mould colour bands.
+  - id: take_values
+    then:
+      - lambda: |-
+          auto band = [](float v) -> float { return std::isnan(v) ? -1 : (v >= 80 ? 2 : (v >= 70 ? 1 : 0)); };
+          id(current_values) = {
+            id(indoor_t).state, id(outside_t).state, id(balcony_t).state, id(living_t).state,
+            id(hallway_t).state, id(bedroom_t).state, id(store_t).state, id(bath_t).state,
+            id(indoor_h).state, id(outside_h).state, id(balcony_h).state, id(living_h).state,
+            id(hallway_h).state, id(bedroom_h).state, id(store_h).state, id(bath_h).state,
+            band(id(mould_bath).state), band(id(mould_bed).state),
+          };
+  - id: redraw
+    mode: single
+    then:
+      - script.execute: take_values
+      - script.wait: take_values
+      - lambda: |-
+          id(drawn_values) = id(current_values);
+          id(last_draw_ms) = millis();
+          id(has_drawn) = true;
+      - component.update: epaper
+
+interval:
+  - interval: 60s
+    then:
+      - script.execute: take_values
+      - script.wait: take_values
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(ha_time).now();
+              if (!now.is_valid()) return false;                 // wait for the time from HA
+              if (id(night_pause).state && (now.hour >= 23 || now.hour < 7)) return false;  // night: no redraws
+              if (!id(has_drawn)) return !std::isnan(id(indoor_t).state);  // first page after boot, once HA has sent values
+              uint32_t mins = (millis() - id(last_draw_ms)) / 60000;
+              if (mins < (uint32_t) id(min_gap).state) return false;
+              if (mins >= (uint32_t) id(max_gap).state) return true;
+              const auto &a = id(drawn_values), &b = id(current_values);
+              if (a.size() != b.size()) return true;
+              for (size_t i = 0; i < b.size(); i++) {
+                bool na = std::isnan(a[i]), nb = std::isnan(b[i]);
+                if (na != nb) return true;
+                if (na) continue;
+                float limit = i < 8 ? id(temp_step).state : (i < 16 ? id(hum_step).state : 0.5f);
+                if (std::fabs(a[i] - b[i]) >= limit - 0.01f) return true;   // 0.01: float rounding
+              }
+              return false;
+          then:
+            - script.execute: redraw
+
+# --- Values from Home Assistant -------------------------------------------------
+
+sensor:
+  - { platform: homeassistant, id: indoor_t,   entity_id: sensor.example_indoor_average_temperature, internal: true }
+  - { platform: homeassistant, id: indoor_h,   entity_id: sensor.example_indoor_average_humidity, internal: true }
+  - { platform: homeassistant, id: outside_t,  entity_id: sensor.example_outdoor_temperature, internal: true }
+  - { platform: homeassistant, id: outside_h,  entity_id: sensor.example_outdoor_humidity, internal: true }
+  - { platform: homeassistant, id: balcony_t,  entity_id: sensor.example_balcony_temperature, internal: true }
+  - { platform: homeassistant, id: balcony_h,  entity_id: sensor.example_balcony_humidity, internal: true }
+  - { platform: homeassistant, id: living_t,   entity_id: sensor.example_display_temperature, internal: true }
+  - { platform: homeassistant, id: living_h,   entity_id: sensor.example_display_humidity, internal: true }
+  - { platform: homeassistant, id: hallway_t,  entity_id: sensor.example_hallway_temperature, internal: true }
+  - { platform: homeassistant, id: hallway_h,  entity_id: sensor.example_hallway_humidity, internal: true }
+  - { platform: homeassistant, id: bedroom_t,  entity_id: sensor.example_bedroom_temperature, internal: true }
+  - { platform: homeassistant, id: bedroom_h,  entity_id: sensor.example_bedroom_humidity, internal: true }
+  - { platform: homeassistant, id: store_t,    entity_id: sensor.example_storeroom_temperature, internal: true }
+  - { platform: homeassistant, id: store_h,    entity_id: sensor.example_storeroom_humidity, internal: true }
+  - { platform: homeassistant, id: bath_t,     entity_id: sensor.example_bathroom_temperature, internal: true }
+  - { platform: homeassistant, id: bath_h,     entity_id: sensor.example_bathroom_humidity, internal: true }
+  - { platform: homeassistant, id: window_t,   entity_id: sensor.example_window_temperature, internal: true }
+  - { platform: homeassistant, id: window_h,   entity_id: sensor.example_window_humidity, internal: true }
+  - { platform: homeassistant, id: pressure,   entity_id: sensor.yr_pressure, internal: true }
+  - { platform: homeassistant, id: mould_bath, entity_id: sensor.example_bathroom_mould, internal: true }
+  - { platform: homeassistant, id: mould_bed,  entity_id: sensor.example_bedroom_mould, internal: true }
+
+# --- The device's own sensors (reported to HA) ----------------------------------
+
+  - platform: adc
+    id: battery_voltage
+    name: Battery voltage
+    pin: GPIO1
+    attenuation: 12db
+    update_interval: 60s
+    accuracy_decimals: 2
+    filters:
+      - multiply: 2.0
+  - platform: copy
+    id: battery_level
+    source_id: battery_voltage
+    name: Battery
+    unit_of_measurement: "%"
+    device_class: battery
+    accuracy_decimals: 0
+    filters:
+      - calibrate_linear:
+          - 3.27 -> 0.0
+          - 4.15 -> 100.0
+      - clamp:
+          min_value: 0
+          max_value: 100
+  - platform: wifi_signal
+    name: WiFi signal
+    update_interval: 300s
+  # Onboard Sensirion SHT4x (default address 0x44). The ESP32 beside it warms the case, so it reads high:
+  # compare it with a sensor you trust over a day or so and put the difference in `offset` below (0.0 here;
+  # expect something like half a degree to a degree on USB power). The humidity is then re-expressed at the
+  # corrected temperature, so the moisture content (dew point) stays the same.
+  - platform: sht4x
+    address: 0x44
+    update_interval: 60s
+    temperature:
+      name: Temperature
+      id: own_t
+      filters:
+        - offset: 0.0
+    humidity:
+      name: Humidity
+      id: own_h
+      filters:
+        # The SHT4x publishes temperature first, so own_t already holds this
+        # reading: raw_state is the sensor's own value, state the corrected one.
+        - lambda: |-
+            const float tr = id(own_t).get_raw_state();
+            const float tc = id(own_t).state;
+            if (isnan(tr) || isnan(tc)) return x;
+            auto es = [](float t) { return 6.112f * expf(17.62f * t / (243.12f + t)); };
+            return x * es(tr) / es(tc);
+
+output:
+  - platform: gpio
+    id: battery_enable
+    pin: GPIO21
+
+binary_sensor:
+  - platform: gpio
+    name: Green button
+    pin: { number: GPIO3, mode: INPUT_PULLUP, inverted: true }
+    on_press:   # a normal full redraw: cleans the picture
+      - lambda: id(epaper).request_full_refresh();
+      - script.execute: redraw
+  - platform: gpio
+    name: Right button
+    pin: { number: GPIO4, mode: INPUT_PULLUP, inverted: true }
+  - platform: gpio
+    name: Left button
+    pin: { number: GPIO5, mode: INPUT_PULLUP, inverted: true }
+
+button:
+  - platform: template
+    name: Refresh display
+    on_press:
+      - script.execute: redraw
+  - platform: template
+    name: Full refresh
+    on_press:
+      - lambda: id(epaper).request_full_refresh();
+      - script.execute: redraw
+
+number:
+  # 0 = the normal page; 1-6 and 11-16 = test pages (see the display lambda). Not kept across a restart.
+  - platform: template
+    name: Test page
+    id: test_page
+    icon: mdi:test-tube
+    entity_category: config
+    optimistic: true
+    min_value: 0
+    max_value: 16
+    step: 1
+    initial_value: 0
+    mode: box
+  # When to redraw by itself (see "Redraws" at the top). Kept across restarts.
+  - platform: template
+    name: Redraw min gap
+    id: min_gap
+    icon: mdi:timer-sand
+    entity_category: config
+    unit_of_measurement: min
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 120
+    step: 1
+    initial_value: 10
+    mode: box
+  - platform: template
+    name: Redraw max gap
+    id: max_gap
+    icon: mdi:timer-sand-complete
+    entity_category: config
+    unit_of_measurement: min
+    optimistic: true
+    restore_value: true
+    min_value: 5
+    max_value: 720
+    step: 5
+    initial_value: 60
+    mode: box
+  - platform: template
+    name: Redraw temperature step
+    id: temp_step
+    icon: mdi:thermometer-lines
+    entity_category: config
+    unit_of_measurement: "°C"
+    optimistic: true
+    restore_value: true
+    min_value: 0.1
+    max_value: 2.0
+    step: 0.1
+    initial_value: 0.2
+    mode: box
+  - platform: template
+    name: Redraw humidity step
+    id: hum_step
+    icon: mdi:water-percent
+    entity_category: config
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    min_value: 1
+    max_value: 10
+    step: 1
+    initial_value: 1
+    mode: box
+
+switch:
+  # Redraw as each minute begins, so the clock is right. Off: the clock stops and the page redraws only
+  # when a value changed (the "Redraw ..." numbers). On after a restart unless it was turned off.
+  - platform: template
+    name: Redraw every minute
+    id: minute_redraw
+    icon: mdi:timer-refresh-outline
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+  # On: no automatic redraws from 23:00 to 07:00.
+  - platform: template
+    name: Night pause
+    id: night_pause
+    icon: mdi:weather-night
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_OFF
+    optimistic: true
+  # Off: every redraw is a normal full one (the panel's own waveform only).
+  - platform: template
+    name: Calm refresh
+    id: calm_switch
+    icon: mdi:waves
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+    turn_on_action:
+      - lambda: id(epaper).set_calm_enabled(true);
+    turn_off_action:
+      - lambda: id(epaper).set_calm_enabled(false);
+
+text_sensor:
+  # Weather from MET Norway / Yr, prepared in HA as short comma-separated lists.
+  # now: temperature, feels like, wind m/s, gust m/s, wind from (degrees), condition word
+  # nowcast: precipitation rate in mm/h every 5 minutes for the next 90 minutes (19 values)
+  # hourly_*: next 24 hours, one value per hour starting with the current hour
+  - { platform: homeassistant, id: now_txt,       entity_id: sensor.yr_now, internal: true }
+  - { platform: homeassistant, id: nowcast_txt,   entity_id: sensor.yr_nowcast, internal: true }
+  - { platform: homeassistant, id: hourly_t_txt,  entity_id: sensor.yr_hourly_temperature, internal: true }
+  - { platform: homeassistant, id: hourly_p_txt,  entity_id: sensor.yr_hourly_precipitation, internal: true }
+  - { platform: homeassistant, id: hourly_pm_txt, entity_id: sensor.yr_hourly_precipitation_max, internal: true }
+  # Plants: "Name:soil moisture %" pairs, comma separated, at most 6.
+  # Weather warning for the position: "level,Event" (yellow/orange/red), empty when there is none.
+  - { platform: homeassistant, id: warn_txt,      entity_id: sensor.yr_warning, internal: true }
+  # Chance that the car needs de-icing at the next departure: "percent,HH:MM" (-1 = unknown).
+  - { platform: homeassistant, id: car_txt,       entity_id: sensor.car_icing_text, internal: true }
+  # Air quality and UV: "word,index,UV now,UV max next 24 h"
+  - { platform: homeassistant, id: air_txt,       entity_id: sensor.yr_air_text, internal: true }
+  - { platform: homeassistant, id: plants_txt,    entity_id: sensor.example_plants, internal: true }
+  # What the last redraw was: "calm" (changed pixels only), "full", "unchanged" or "failed".
+  - platform: template
+    name: Last refresh
+    icon: mdi:monitor-shimmer
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      char buf[96];
+      snprintf(buf, sizeof(buf), "%s, %.1f s, %u px changed, %d since full, %d table(s)%s", id(epaper).last_kind(),
+               id(epaper).last_ms() / 1000.0f, (unsigned) id(epaper).last_changed_pixels(),
+               id(epaper).calm_since_full(), id(epaper).band_count(), id(epaper).calm_blocked() ? ", calm blocked" : "");
+      return std::string(buf);
+
+# --- Display ---------------------------------------------------------------------
+
+font:
+  - { file: "gfonts://Inter@700", id: f_clock, size: 128, glyphs: "0123456789:" }
+  - { file: "gfonts://Inter@700", id: f_big,   size: 64, glyphs: "0123456789.,-−°C% " }
+  - { file: "gfonts://Inter@700", id: f_mid,   size: 28, glyphsets: [GF_Latin_Core] }
+  - { file: "gfonts://Inter@700", id: f_small, size: 20, glyphsets: [GF_Latin_Core] }
+  - { file: "gfonts://Inter@700", id: f_small_b, size: 20, glyphs: "0123456789%-" }   # room humidities when the temperature beside them is long
+  - { file: "gfonts://Inter@700", id: f_tiny,  size: 15, glyphsets: [GF_Latin_Core] }
+  # Icons: Google's Material Symbols (codepoints from the font's .codepoints list).
+  # f_icon: bed efdf, window f088, door_front effd, shelves f86e, shower f061, balcony e58f, device_thermostat e1ff,
+  #         air efd8, rainy f176, schedule efd6, potted_plant f8aa, coronavirus f221 (used for mould), directions_car eff7
+  - { file: "gfonts://Material+Symbols+Outlined", id: f_icon, size: 26,
+      glyphs: ["\uefdf", "\uf088", "\ueffd", "\uf86e", "\uf061", "\ue58f", "\ue1ff", "\uefd8", "\uf176", "\uefd6", "\uf8aa", "\uf221", "\ueff7"] }
+  # f_wx (the weather now): sunny e81a, clear_night f159, partly_cloudy_day f172, partly_cloudy_night f174, cloud f15c,
+  #         foggy e818, rainy f176, rainy_snow f61d, weather_snowy e2cd, thunderstorm ebdb
+  - { file: "gfonts://Material+Symbols+Outlined", id: f_wx, size: 64,
+      glyphs: ["\ue81a", "\uf159", "\uf172", "\uf174", "\uf15c", "\ue818", "\uf176", "\uf61d", "\ue2cd", "\uebdb"] }
+
+i2c:
+  sda: GPIO19
+  scl: GPIO20
+  scan: true
+
+display:
+  # Pins are the driver's defaults (clk 7, data 9, cs 10, dc 11, reset 12, busy 13); it drives
+  # them itself, so there is no spi: bus. To go back to ESPHome's own driver: platform
+  # epaper_spi, model Seeed-reTerminal-E1002, plus spi: clk_pin GPIO7, mosi_pin GPIO9.
+  - platform: e1002_calm
+    id: epaper
+    update_interval: never  # redraws come from the redraw script only
+    # No automatic full redraws by count or by how much changed; a full one comes from the green button or
+    # "Full refresh" in HA. (The driver still does one after each restart, on a temperature band change or a
+    # band without a table, and when a check fails.) See docs/driver.md and docs/testing.md before copying this:
+    # the driver's defaults (8 and 40) are the careful choice.
+    max_partials: unlimited
+    max_changed_percent: 100
+    lambda: |-
+      const auto BLACK  = Color(0, 0, 0, 0);
+      const auto WHITE  = Color(255, 255, 255, 0);
+      const auto RED    = Color(255, 0, 0, 0);
+      const auto GREEN  = Color(0, 255, 0, 0);
+      const auto BLUE   = Color(0, 0, 255, 0);
+      const auto YELLOW = Color(255, 255, 0, 0);
+
+      it.fill(WHITE);
+
+      // Test pages ("Test page" number in HA; 0 = the normal page). See docs/testing.md.
+      // 1-6: colour patches. Five rows step through the six colours with strides 1 to 5, so going through
+      //      the six pages in order makes every patch change every time and covers all 30 colour changes;
+      //      the bottom row and the header never change.
+      // 11-16: the normal page with made-up offsets on every value, so every number and colour changes.
+      const int tp = (int) id(test_page).state;
+      if (tp >= 1 && tp <= 6) {
+        const Color cols[6] = {BLACK, WHITE, YELLOW, RED, BLUE, GREEN};
+        it.filled_rectangle(0, 0, 800, 44, BLACK);
+        it.print(16, 22, id(f_mid), WHITE, TextAlign::CENTER_LEFT, "Home");
+        for (int r = 0; r < 6; r++)
+          for (int c = 0; c < 6; c++)
+            it.filled_rectangle(10 + c * 132, 52 + r * 71, 120, 63, cols[r == 5 ? c : (c + tp * (r + 1)) % 6]);
+        return;
+      }
+      const float fake = (tp >= 11 && tp <= 16) ? (float) (tp - 10) : 0.0f;
+      const float dt = fake > 0 ? (fake - 3.5f) * 2.0f : 0.0f;   // temperatures: -5 to +5
+      const float dh = fake * 7.0f;                              // humidities
+      const float dm = fake * 9.0f;                              // mould risk
+
+      auto now = id(ha_time).now();
+
+      // Value text with "--" when HA has nothing.
+      auto t = [&](float v) -> std::string { return std::isnan(v) ? "--" : str_sprintf("%.1f°", v + dt); };
+      auto h = [&](float v) -> std::string { return std::isnan(v) ? "--" : str_sprintf("%.0f%%", v + dh); };
+
+      // Temperature colours: red above 0 °C, blue below 0 °C, everywhere (0.0 is black).
+      // tc_in and tc_out are the same rule now; both names are kept for the places that use them.
+      // Compared as shown (one decimal), so the colour always agrees with the number on the page.
+      auto r1 = [](float v) { return roundf(v * 10.0f) / 10.0f; };
+      auto tc_in  = [&](float v) { v = r1(v + dt); return std::isnan(v) ? BLACK : (v < 0 ? BLUE : (v > 0 ? RED : BLACK)); };
+      auto tc_out = [&](float v) { v = r1(v + dt); return std::isnan(v) ? BLACK : (v < 0 ? BLUE : (v > 0 ? RED : BLACK)); };
+      // Humidity colours: blue above the room's "too damp" limit, red below its "too dry" limit, else green.
+      // The limits are per room (see the room list below): a cold bedroom is at mould risk at a much lower
+      // humidity than a warm living room. A limit of 0 = no such colour.
+      auto hc = [&](float v, float damp, float dry) {
+        v = roundf(v + dh);
+        if (std::isnan(v)) return BLACK;
+        if (damp > 0 && v > damp) return BLUE;
+        if (dry > 0 && v < dry) return RED;
+        return GREEN;
+      };
+      // "1.5,2,," -> numbers (NaN for an empty or bad entry).
+      auto split = [](const std::string &s) {
+        std::vector<float> v;
+        if (s.empty()) return v;
+        size_t i = 0;
+        while (i <= s.size()) {
+          size_t j = s.find(',', i);
+          if (j == std::string::npos) j = s.size();
+          v.push_back(parse_number<float>(s.substr(i, j - i)).value_or(NAN));
+          i = j + 1;
+        }
+        return v;
+      };
+
+      auto text_w = [&](esphome::display::BaseFont *f, const std::string &txt) {
+        int x1, y1, w, hh;
+        it.get_text_bounds(0, 0, txt.c_str(), f, TextAlign::TOP_LEFT, &x1, &y1, &w, &hh);
+        return w;
+      };
+
+      // ---- Left column: clock, date, the display's own sensor, rooms, mould, plants ----
+      if (now.is_valid()) {
+        // Each digit in its own fixed cell: the font's digits differ in width ("1" is narrow), and a centred
+        // "HH:MM" would shift sideways from minute to minute, redrawing every digit.
+        const int CW = 84, COLON = 32, X0 = 200 - (4 * CW + COLON) / 2;
+        const int dig[4] = {now.hour / 10, now.hour % 10, now.minute / 10, now.minute % 10};
+        for (int k = 0; k < 4; k++)
+          it.printf(X0 + k * CW + (k >= 2 ? COLON : 0) + CW / 2, -4, id(f_clock), BLACK, TextAlign::TOP_CENTER, "%d", dig[k]);
+        it.print(X0 + 2 * CW + COLON / 2, -4, id(f_clock), BLACK, TextAlign::TOP_CENTER, ":");
+        it.strftime(200, 150, id(f_mid), BLACK, TextAlign::TOP_CENTER, "%A %d %B", now);
+      }
+      it.line(16, 190, 384, 190, BLACK);
+      // The display's own sensor (read back from HA here), no label: it is where the display is.
+      it.print(16, 190, id(f_big), tc_in(id(living_t).state), t(id(living_t).state).c_str());
+      it.print(384, 222, id(f_mid), hc(id(living_h).state, 60, 30), TextAlign::TOP_RIGHT, h(id(living_h).state).c_str());
+      // Indoor average (living room, bathroom, hallway), small.
+      it.printf(384, 196, id(f_small), BLACK, TextAlign::TOP_RIGHT, "Avg %s %s", t(id(indoor_t).state).c_str(), h(id(indoor_h).state).c_str());
+      it.line(16, 268, 384, 268, BLACK);
+
+      // Rooms: icon, temperature, humidity; two columns.
+      struct Room { const char *icon; float t; float h; float damp; float dry; bool outside; };
+      Room rooms[] = {
+        {"\ueffd", id(hallway_t).state, id(hallway_h).state, 60, 30, false},   // door: hallway
+        {"\uf061", id(bath_t).state, id(bath_h).state, 65, 0, false},          // shower: bathroom
+        {"\uefdf", id(bedroom_t).state, id(bedroom_h).state, 40, 0, false},    // bed: bedroom (bedside)
+        {"\uf088", id(window_t).state, id(window_h).state, 40, 0, false},      // window: bedroom window
+        {"\uf86e", id(store_t).state, id(store_h).state, 60, 0, false},        // shelves: storeroom
+        {"\ue58f", id(balcony_t).state, id(balcony_h).state, 60, 0, true},      // balcony (outside scale)
+      };
+      for (int i = 0; i < 6; i++) {
+        const int x = 16 + (i % 2) * 192, y = 274 + (i / 2) * 36;
+        it.print(x - 2, y + 3, id(f_icon), BLACK, rooms[i].icon);
+        it.print(x + 29, y, id(f_mid), rooms[i].outside ? tc_out(rooms[i].t) : tc_in(rooms[i].t), t(rooms[i].t).c_str());
+        // Humidity as large as the temperature; the smaller bold font when the two would touch
+        // (a temperature like "-12.3°", or 100 %).
+        const bool wide = t(rooms[i].t).size() > 6 || h(rooms[i].h).size() > 3;   // "12.3°" is 6 bytes (the degree sign is 2)
+        it.print(x + 176, wide ? y + 6 : y, wide ? id(f_small_b) : id(f_mid), hc(rooms[i].h, rooms[i].damp, rooms[i].dry),
+                 TextAlign::TOP_RIGHT, h(rooms[i].h).c_str());
+      }
+      it.line(16, 384, 384, 384, BLACK);
+
+      // Mould risk: green below 70 %, yellow to 80 %, red above. Icon, then a square and number per room.
+      auto mould = [&](int x, const char *icon, float v) {
+        v += dm;
+        auto c = std::isnan(v) ? WHITE : (v >= 80 ? RED : (v >= 70 ? YELLOW : GREEN));
+        it.print(x, 388, id(f_icon), BLACK, icon);
+        it.filled_rectangle(x + 32, 392, 18, 18, c);
+        it.rectangle(x + 32, 392, 18, 18, BLACK);
+        it.print(x + 58, 401, id(f_small), BLACK, TextAlign::CENTER_LEFT, std::isnan(v) ? "--" : str_sprintf("%.0f %%", v).c_str());
+      };
+      it.print(16, 388, id(f_icon), BLACK, "\uf221");
+      mould(80, "\uf061", id(mould_bath).state);
+      mould(232, "\uefdf", id(mould_bed).state);
+      it.line(16, 418, 384, 418, BLACK);
+
+      // Plants: soil moisture as a bar per plant, red when it needs water (below 20 %). Two columns, 3 rows.
+      {
+        const std::string &ps = id(plants_txt).state;
+        if (ps.empty()) {
+          it.print(16, 434, id(f_icon), BLACK, "\uf8aa");
+          it.print(50, 438, id(f_small), BLACK, "no sensors yet");
+        }
+        size_t i = 0;
+        for (int k = 0; k < 6 && i < ps.size(); k++) {
+          size_t j = ps.find(',', i);
+          if (j == std::string::npos) j = ps.size();
+          const std::string item = ps.substr(i, j - i);
+          i = j + 1;
+          const size_t c = item.rfind(':');
+          if (c == std::string::npos) continue;
+          const float v = parse_number<float>(item.substr(c + 1)).value_or(NAN);
+          const int x = 16 + (k % 2) * 192, y = 422 + (k / 2) * 19;
+          const Color col = !std::isnan(v) && v < 20 ? RED : BLACK;
+          it.print(x, y, id(f_tiny), col, item.substr(0, c).c_str());
+          it.rectangle(x + 84, y + 4, 44, 10, BLACK);
+          if (!std::isnan(v)) it.filled_rectangle(x + 84, y + 4, (int) roundf(std::min(std::max(v, 0.0f), 100.0f) * 0.44f), 10, col);
+          it.print(x + 176, y, id(f_tiny), col, TextAlign::TOP_RIGHT, std::isnan(v) ? "--" : str_sprintf("%.0f %%", v).c_str());
+        }
+      }
+
+      it.line(400, 8, 400, 472, BLACK);
+
+      // ---- Right column: outside now, rain next 90 minutes, next 24 hours ----
+      const int RX = 416, RW = 368;
+      it.print(RX, 2, id(f_big), tc_out(id(outside_t).state), t(id(outside_t).state).c_str());
+      it.print(RX, 78, id(f_mid), hc(id(outside_h).state, 60, 0), h(id(outside_h).state).c_str());
+
+      int wind_left = RX + RW - 110;   // left edge of the wind text (set below when there is weather data)
+      auto wn = split(id(now_txt).state);
+      if (wn.size() >= 5) {
+        // Weather icon from the condition words.
+        std::string cond = id(now_txt).state.substr(id(now_txt).state.rfind(',') + 1);
+        for (auto &ch : cond) ch = tolower(ch);
+        auto has = [&](const char *w) { return cond.find(w) != std::string::npos; };
+        const bool night = now.is_valid() && (now.hour < 7 || now.hour >= 20);
+        const char *wx = "\uf15c";                                    // cloud
+        if (has("thunder")) wx = "\uebdb";
+        else if (has("sleet")) wx = "\uf61d";
+        else if (has("snow")) wx = "\ue2cd";
+        else if (has("rain")) wx = "\uf176";
+        else if (has("fog")) wx = "\ue818";
+        else if (has("partly") || has("fair")) wx = night ? "\uf174" : "\uf172";
+        else if (has("clear")) wx = night ? "\uf159" : "\ue81a";
+        it.print(RX + 92, 62, id(f_wx), BLACK, wx);
+        // Feels like; wind with gusts and an arrow pointing where it blows to; pressure. Right-aligned rows.
+        const int xr = RX + RW;
+        it.printf(xr, 4, id(f_small), BLACK, TextAlign::TOP_RIGHT, "Feels like %.0f°", wn[1]);
+        const std::string wind_s = str_sprintf("%.0f (%.0f) m/s", wn[2], wn[3]);
+        it.print(xr, 30, id(f_small), BLACK, TextAlign::TOP_RIGHT, wind_s.c_str());
+        wind_left = xr - text_w(id(f_small), wind_s);
+        if (!std::isnan(wn[4])) {
+          const float a = (wn[4] + 180.0f) * 3.14159265f / 180.0f;   // direction it blows to; 0 = up (north)
+          const float dx = sinf(a), dy = -cosf(a);
+          const int cx = wind_left - 16, cy = 43;
+          const int x0 = cx - (int) roundf(dx * 10), y0 = cy - (int) roundf(dy * 10);
+          const int x1 = cx + (int) roundf(dx * 6), y1 = cy + (int) roundf(dy * 6);
+          for (int d = -1; d <= 1; d++)
+            it.line(x0 + (fabsf(dy) >= fabsf(dx) ? d : 0), y0 + (fabsf(dy) < fabsf(dx) ? d : 0), x1 + (fabsf(dy) >= fabsf(dx) ? d : 0), y1 + (fabsf(dy) < fabsf(dx) ? d : 0), BLACK);
+          it.filled_triangle(cx + (int) roundf(dx * 11), cy + (int) roundf(dy * 11),
+                             cx + (int) roundf(dx * 2 - dy * 6), cy + (int) roundf(dy * 2 + dx * 6),
+                             cx + (int) roundf(dx * 2 + dy * 6), cy + (int) roundf(dy * 2 - dx * 6), BLACK);
+        }
+        if (!std::isnan(id(pressure).state)) it.printf(xr, 56, id(f_small), BLACK, TextAlign::TOP_RIGHT, "%.0f hPa", id(pressure).state);
+      }
+      // Car: chance of ice on it at the next departure. Blue from 50 %.
+      {
+        const std::string &cs = id(car_txt).state;
+        const size_t c = cs.find(',');
+        const float pc = c == std::string::npos ? -1 : parse_number<float>(cs.substr(0, c)).value_or(-1);
+        if (pc >= 0) {
+          const Color cc = pc >= 50 ? BLUE : BLACK;
+          const std::string car_s = str_sprintf("ice %.0f %% %s", pc, cs.substr(c + 1).c_str());
+          it.print(RX + RW, 82, id(f_small), cc, TextAlign::TOP_RIGHT, car_s.c_str());
+          it.print(RX + RW - text_w(id(f_small), car_s) - 32, 78, id(f_icon), cc, "\ueff7");
+        }
+      }
+      // Weather warning: a triangle in the warning's colour and the event, on the wind's line (left of the arrow).
+      // The event's name is left out when the temperature beside it is long ("-12.3°").
+      {
+        const std::string &ws = id(warn_txt).state;
+        const size_t c = ws.find(',');
+        if (c != std::string::npos && c > 0) {
+          const Color wc = ws.compare(0, c, "yellow") == 0 ? YELLOW : RED;   // orange and red both print red
+          const int x = wind_left - 60, y = 30;
+          it.filled_triangle(x + 12, y, x, y + 22, x + 24, y + 22, wc);
+          it.line(x + 12, y, x, y + 22, BLACK); it.line(x + 12, y, x + 24, y + 22, BLACK); it.line(x, y + 22, x + 24, y + 22, BLACK);
+          it.line(x + 12, y + 8, x + 12, y + 15, BLACK); it.line(x + 12, y + 18, x + 12, y + 19, BLACK);
+          if (t(id(outside_t).state).size() <= 6)   // "12.3°" is 6 bytes (the degree sign is 2)
+            it.print(x - 5, y, id(f_small), BLACK, TextAlign::TOP_RIGHT, ws.substr(c + 1).c_str());
+        }
+      }
+      it.line(RX, 134, RX + RW, 134, BLACK);
+
+      // Plot frame helper: baseline, dotted level lines, scale labels.
+      const int PX = RX + 34, PW = RW - 34;   // room on the left for the scale
+      auto frame = [&](int y0, int ph, float top) {
+        for (int k = 1; k <= 2; k++) {
+          int y = y0 + ph - ph * k / 2;
+          for (int x = PX; x < PX + PW; x += 6) it.draw_pixel_at(x, y, BLACK);
+        }
+        it.line(PX, y0 + ph, PX + PW, y0 + ph, BLACK);
+        it.line(PX, y0, PX, y0 + ph, BLACK);
+        it.printf(PX - 5, y0, id(f_tiny), BLACK, TextAlign::CENTER_RIGHT, "%g", top);
+        it.printf(PX - 5, y0 + ph / 2, id(f_tiny), BLACK, TextAlign::CENTER_RIGHT, "%g", top / 2);
+        it.print(PX - 5, y0 + ph, id(f_tiny), BLACK, TextAlign::CENTER_RIGHT, "0");
+      };
+      auto scale_top = [](float peak, float least) {   // a round number at or above the peak
+        static const float STEPS[] = {1, 2, 4, 6, 10, 20, 40};
+        for (float s : STEPS) if (s >= peak && s >= least) return s;
+        return 80.0f;
+      };
+
+      // Rain in the next 90 minutes (MET Norway nowcast, a value every 5 minutes), as a filled area.
+      {
+        const int y0 = 172, ph = 88;
+        auto nc = split(id(nowcast_txt).state);
+        float peak = 0;
+        for (float v : nc) if (!std::isnan(v)) peak = std::max(peak, v);
+        it.print(RX, 137, id(f_icon), BLACK, "\uf176");
+        it.print(RX + 32, 140, id(f_small), BLACK, "90 min");
+        if (nc.size() < 2) {
+          it.print(RX + RW, 140, id(f_small), BLACK, TextAlign::TOP_RIGHT, "no data");
+        } else if (peak <= 0) {
+          it.print(RX + RW, 140, id(f_small), BLACK, TextAlign::TOP_RIGHT, "none");
+        } else {
+          it.printf(RX + RW, 140, id(f_small), BLUE, TextAlign::TOP_RIGHT, "up to %.1f mm/h", peak);
+        }
+        const float top = scale_top(peak, 1);
+        if (nc.size() >= 2) {
+          for (int x = 0; x < PW; x++) {
+            float pos = (float) x * (nc.size() - 1) / (PW - 1);
+            int i = std::min((int) pos, (int) nc.size() - 2);
+            float a = std::isnan(nc[i]) ? 0 : nc[i], b = std::isnan(nc[i + 1]) ? 0 : nc[i + 1];
+            float v = a + (b - a) * (pos - i);
+            int hpx = (int) roundf(std::min(v / top, 1.0f) * ph);
+            if (hpx > 0) it.line(PX + x, y0 + ph - hpx, PX + x, y0 + ph, BLUE);
+          }
+        }
+        frame(y0, ph, top);
+        static const char *const LBL[4] = {"Now", "30", "60", "90"};
+        for (int k = 0; k < 4; k++) {
+          int x = PX + (PW - 1) * k / 3;
+          it.line(x, y0 + ph, x, y0 + ph + 4, BLACK);
+          it.print(x, y0 + ph + 6, id(f_tiny), BLACK,
+                   k == 0 ? TextAlign::TOP_LEFT : (k == 3 ? TextAlign::TOP_RIGHT : TextAlign::TOP_CENTER), LBL[k]);
+        }
+      }
+      it.line(RX, 286, RX + RW, 286, BLACK);
+
+      // Next 24 hours: rain per hour as bars (outline = the most it may be), temperature as a red line.
+      {
+        const int y0 = 322, ph = 98;
+        auto ht = split(id(hourly_t_txt).state), hp = split(id(hourly_p_txt).state), hm = split(id(hourly_pm_txt).state);
+        it.print(RX, 289, id(f_icon), BLACK, "\uefd6");
+        it.print(RX + 32, 292, id(f_small), BLACK, "24 h");
+        const int n = std::min((int) hp.size(), 24);
+        float peak = 0, total = 0;
+        for (int i = 0; i < n; i++) {
+          if (!std::isnan(hp[i])) { peak = std::max(peak, hp[i]); total += hp[i]; }
+          if (i < (int) hm.size() && !std::isnan(hm[i])) peak = std::max(peak, hm[i]);
+        }
+        const float top = scale_top(peak, 2);
+        const float bw = (float) PW / 24;
+        for (int i = 0; i < n; i++) {
+          int x = PX + (int) (i * bw) + 2, w = (int) bw - 3;
+          float m = i < (int) hm.size() && !std::isnan(hm[i]) ? hm[i] : 0, p = std::isnan(hp[i]) ? 0 : hp[i];
+          int hm_px = (int) roundf(std::min(m / top, 1.0f) * ph), hp_px = (int) roundf(std::min(p / top, 1.0f) * ph);
+          if (hm_px > hp_px) it.rectangle(x, y0 + ph - hm_px, w, hm_px, BLUE);
+          if (hp_px > 0) it.filled_rectangle(x, y0 + ph - hp_px, w, hp_px, BLUE);
+        }
+        frame(y0, ph, top);
+        // Temperature line on its own scale (lowest to highest value of the 24 hours), 3 px thick.
+        float tmin = NAN, tmax = NAN;
+        const int nt = std::min((int) ht.size(), 24);
+        for (int i = 0; i < nt; i++)
+          if (!std::isnan(ht[i])) {
+            tmin = std::isnan(tmin) ? ht[i] : std::min(tmin, ht[i]);
+            tmax = std::isnan(tmax) ? ht[i] : std::max(tmax, ht[i]);
+          }
+        if (!std::isnan(tmin)) {
+          const float span = std::max(tmax - tmin, 2.0f), mid = (tmax + tmin) / 2;
+          auto ty = [&](float v) { return y0 + ph / 2 - (int) roundf((v - mid) / span * (ph - 24)); };
+          int px = -1, py = 0;
+          for (int i = 0; i < nt; i++) {
+            if (std::isnan(ht[i])) { px = -1; continue; }
+            int x = PX + (int) ((i + 0.5f) * bw), y = ty(ht[i]);
+            if (px >= 0) for (int d = -1; d <= 1; d++) it.line(px, py + d, x, y + d, ht[i] < 0 ? BLUE : RED);   // blue below zero
+            px = x; py = y;
+          }
+          it.printf(RX + RW, 292, id(f_small), RED, TextAlign::TOP_RIGHT, "%.0f° to %.0f°", tmin, tmax);
+          it.printf(RX + RW - 104, 292, id(f_small), BLUE, TextAlign::TOP_RIGHT, "%.1f mm", total);
+        } else if (n == 0) {
+          it.print(RX + RW, 292, id(f_small), BLACK, TextAlign::TOP_RIGHT, "no data");
+        }
+        if (now.is_valid())
+          for (int i = 0; i < 24; i += 6) {
+            int x = PX + (int) (i * bw);
+            it.line(x, y0 + ph, x, y0 + ph + 4, BLACK);
+            it.printf(x, y0 + ph + 6, id(f_tiny), BLACK, i == 0 ? TextAlign::TOP_LEFT : TextAlign::TOP_CENTER, "%02d", (now.hour + i) % 24);
+          }
+      }
+      it.line(RX, 446, RX + RW, 446, BLACK);
+
+      // Air quality (Norway's index 1-5 as Yr's word) and UV index (now, and the most in the next 24 hours).
+      // Green when low, red when high (air: severe or extreme; UV: 6 and up), black in between.
+      {
+        const std::string &as = id(air_txt).state;
+        const size_t c = as.find(',');
+        auto av = split(c == std::string::npos ? "" : as.substr(c + 1));
+        if (c != std::string::npos && c > 0 && av.size() >= 3 && !std::isnan(av[0])) {
+          const Color ac = av[0] < 2 ? GREEN : (av[0] >= 3 ? RED : BLACK);
+          it.print(RX, 452, id(f_small), BLACK, "Air");
+          it.print(RX + 36, 452, id(f_small), ac, as.substr(0, c).c_str());
+          const float uv = std::isnan(av[1]) ? 0 : av[1], uvmax = std::isnan(av[2]) ? uv : av[2];
+          const Color uc = uvmax < 3 ? GREEN : (uvmax >= 6 ? RED : BLACK);
+          it.printf(RX + RW, 452, id(f_small), uc, TextAlign::TOP_RIGHT, "UV %.0f (max %.0f)", uv, uvmax);
+        } else {
+          it.print(RX, 452, id(f_small), BLACK, "Air and UV: no data");
+        }
+      }

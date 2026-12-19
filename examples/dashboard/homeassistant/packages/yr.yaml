@@ -1,0 +1,410 @@
+# Weather from MET Norway (the data behind Yr), fetched by Home Assistant itself. Part of the dashboard
+# example in the reTerminal-partial-refresh repository; useful without the display too.
+# Put it in /config/packages/ and add to configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+# The first time needs a restart; after later changes reload "Template entities" and "RESTful commands".
+#
+# BEFORE USE: set the four User-Agent lines below. MET requires every caller to identify itself with an
+# application name and a contact (a website or an e-mail address); anonymous or generic values get blocked.
+# Read MET's terms first: https://api.met.no/doc/TermsOfService
+# Data licence: CC BY 4.0 / NLOD, credit MET Norway. The nowcast and the air quality forecast only cover
+# Norway and nearby; the forecast (locationforecast) is global.
+#
+# Position: Home Assistant's home position (zone.home), rounded to 4 decimals as MET's terms ask, read when
+# the call is made.
+#
+# Why not only HA's own Met.no integration: it has no 90-minute rain forecast, no lowest/highest possible
+# rain, no temperature range and no weather warnings.
+#
+# Entities (all named "Yr ..."):
+#   now, every 5 minutes (nowcast):   sensor.yr_temperature, yr_feels_like, yr_humidity, yr_wind_speed,
+#     yr_wind_gust, yr_wind_direction, yr_rain_rate, yr_rain_next_90_min, yr_minutes_to_rain, yr_condition,
+#     yr_nowcast (the 5-minute rain rates; attributes hold the full list)
+#   forecast, every 30 minutes:       sensor.yr_forecast (attributes: 48 hours, one list per quantity),
+#     yr_pressure, yr_cloud_cover, yr_uv_index, yr_dew_point, yr_rain_next_hour, yr_rain_probability,
+#     yr_rain_next_24_hours
+#   warnings, every 15 minutes:       sensor.yr_weather_warnings (number; attributes hold them)
+#   air quality, every 30 minutes:    sensor.yr_air_quality (Low/Moderate/Severe/Extreme; attributes: 48 hours),
+#     yr_air_quality_index, yr_pm2_5, yr_pm10, yr_no2; UV: yr_uv_index (now), yr_uv_max_next_24_hours
+#   compared with your own outdoor sensor: sensor.outside_minus_yr_temperature, outside_minus_yr_humidity
+#   for the e-ink display (short comma lists): sensor.yr_now, yr_nowcast, yr_hourly_temperature,
+#     yr_hourly_precipitation, yr_hourly_precipitation_max, yr_warning
+
+rest_command:
+  met_nowcast:
+    url: "https://api.met.no/weatherapi/nowcast/2.0/complete?lat={{ state_attr('zone.home', 'latitude') | round(4) }}&lon={{ state_attr('zone.home', 'longitude') | round(4) }}"
+    headers:
+      User-Agent: "your-app-name/1.0 your-contact"
+    timeout: 30
+  met_forecast:
+    url: "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat={{ state_attr('zone.home', 'latitude') | round(4) }}&lon={{ state_attr('zone.home', 'longitude') | round(4) }}"
+    headers:
+      User-Agent: "your-app-name/1.0 your-contact"
+    timeout: 30
+  met_alerts:
+    url: "https://api.met.no/weatherapi/metalerts/2.0/current.json?lang=en&lat={{ state_attr('zone.home', 'latitude') | round(4) }}&lon={{ state_attr('zone.home', 'longitude') | round(4) }}"
+    headers:
+      User-Agent: "your-app-name/1.0 your-contact"
+    timeout: 30
+  met_airquality:
+    url: "https://api.met.no/weatherapi/airqualityforecast/0.1/?lat={{ state_attr('zone.home', 'latitude') | round(4) }}&lon={{ state_attr('zone.home', 'longitude') | round(4) }}"
+    headers:
+      User-Agent: "your-app-name/1.0 your-contact"
+    timeout: 30
+
+template:
+  # ---- Now and the next 90 minutes (radar based, new every 5 minutes) ----
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+        seconds: 20
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    actions:
+      - action: rest_command.met_nowcast
+        response_variable: r
+      # A failed call leaves the entities as they were.
+      - condition: template
+        value_template: "{{ r.status == 200 and r.content.properties.timeseries | count > 0 }}"
+      - variables:
+          now0: "{{ r.content.properties.timeseries[0].data.instant.details }}"
+          sym: "{{ r.content.properties.timeseries[0].data.next_1_hours.summary.symbol_code | default('') }}"
+          rates: >-
+            {{ r.content.properties.timeseries[:19] | map(attribute='data.instant.details.precipitation_rate', default=0)
+               | map('float', 0) | map('round', 1) | list }}
+    sensor:
+      - name: Yr nowcast
+        unique_id: yr_nowcast
+        icon: mdi:weather-pouring
+        state: "{{ rates | join(',') }}"
+        attributes:
+          rates: "{{ rates }}"
+          start: "{{ r.content.properties.timeseries[0].time }}"
+          step_minutes: 5
+          radar_coverage: "{{ r.content.properties.meta.radar_coverage | default('unknown') }}"
+          updated_at: "{{ r.content.properties.meta.updated_at }}"
+      - name: Yr rain rate
+        unique_id: yr_rain_rate
+        unit_of_measurement: mm/h
+        state_class: measurement
+        icon: mdi:weather-rainy
+        state: "{{ rates[0] }}"
+      - name: Yr rain next 90 min
+        unique_id: yr_rain_next_90_min
+        unit_of_measurement: mm
+        state_class: measurement
+        icon: mdi:weather-rainy
+        state: "{{ (rates[:18] | sum / 12) | round(1) }}"
+        attributes:
+          peak_rate: "{{ rates | max }}"
+      - name: Yr minutes to rain
+        unique_id: yr_minutes_to_rain
+        unit_of_measurement: min
+        icon: mdi:timer-sand
+        # 0 = raining now; unavailable = none in the next 90 minutes
+        state: >-
+          {% set ns = namespace(m=none) %}
+          {% for v in rates %}{% if ns.m is none and v > 0 %}{% set ns.m = loop.index0 * 5 %}{% endif %}{% endfor %}
+          {{ ns.m }}
+        availability: "{{ rates | max > 0 }}"
+      - name: Yr temperature
+        unique_id: yr_temperature
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: "{{ now0.air_temperature }}"
+      - name: Yr feels like
+        unique_id: yr_feels_like
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        # Wind chill (the formula of the North American and UK weather services) below 10 °C with wind above 4.8 km/h.
+        state: >-
+          {% set t = now0.air_temperature | float %}{% set v = (now0.wind_speed | float(0)) * 3.6 %}
+          {% if t <= 10 and v > 4.8 %}{{ (13.12 + 0.6215 * t - 11.37 * v ** 0.16 + 0.3965 * t * v ** 0.16) | round(1) }}{% else %}{{ t }}{% endif %}
+      - name: Yr humidity
+        unique_id: yr_humidity
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
+        state: "{{ now0.relative_humidity }}"
+      - name: Yr wind speed
+        unique_id: yr_wind_speed
+        unit_of_measurement: m/s   # no device class: HA would convert it to km/h
+        icon: mdi:weather-windy
+        state_class: measurement
+        state: "{{ now0.wind_speed }}"
+      - name: Yr wind gust
+        unique_id: yr_wind_gust
+        unit_of_measurement: m/s   # no device class: HA would convert it to km/h
+        icon: mdi:weather-windy
+        state_class: measurement
+        state: "{{ now0.wind_speed_of_gust }}"
+      - name: Yr wind direction
+        unique_id: yr_wind_direction
+        unit_of_measurement: "°"
+        icon: mdi:compass-outline
+        state: "{{ now0.wind_from_direction }}"
+      - name: Yr condition
+        unique_id: yr_condition
+        icon: mdi:weather-partly-cloudy
+        # MET's symbol code as words: "lightrainshowers_day" -> "Light rain showers"
+        state: >-
+          {% set c = sym.split('_')[0] %}
+          {% set known = {'clearsky': 'Clear sky', 'fair': 'Fair', 'partlycloudy': 'Partly cloudy', 'cloudy': 'Cloudy', 'fog': 'Fog'} %}
+          {{ known.get(c, c | replace('andthunder', ' and thunder') | replace('showers', ' showers')
+             | replace('lights', 'light ') | replace('light', 'light ') | replace('heavy', 'heavy ')
+             | replace('  ', ' ') | trim | capitalize) }}
+        attributes:
+          symbol_code: "{{ sym }}"
+      # For the e-ink display: temperature, feels like, wind, gust, wind direction, condition.
+      - name: Yr now
+        unique_id: yr_now
+        icon: mdi:monitor-dashboard
+        state: >-
+          {% set t = now0.air_temperature | float %}{% set v = (now0.wind_speed | float(0)) * 3.6 %}
+          {% set fl = (13.12 + 0.6215 * t - 11.37 * v ** 0.16 + 0.3965 * t * v ** 0.16) if (t <= 10 and v > 4.8) else t %}
+          {% set c = sym.split('_')[0] %}
+          {% set known = {'clearsky': 'Clear sky', 'fair': 'Fair', 'partlycloudy': 'Partly cloudy', 'cloudy': 'Cloudy', 'fog': 'Fog'} %}
+          {{ t | round(1) }},{{ fl | round(0) | int }},{{ now0.wind_speed | float(0) | round(0) | int }},{{ now0.wind_speed_of_gust | float(0) | round(0) | int }},{{ now0.wind_from_direction | float(0) | round(0) | int }},{{
+             known.get(c, c | replace('andthunder', ' and thunder') | replace('showers', ' showers')
+             | replace('lights', 'light ') | replace('light', 'light ') | replace('heavy', 'heavy ')
+             | replace('  ', ' ') | trim | capitalize) }}
+
+  # ---- The next 48 hours (new about once an hour) ----
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/30"
+        seconds: 40
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    actions:
+      - action: rest_command.met_forecast
+        response_variable: r
+      - condition: template
+        value_template: "{{ r.status == 200 and r.content.properties.timeseries | count > 24 }}"
+      - variables:
+          # hourly steps only (after about 2.5 days MET's steps become 6 hours), the first 48
+          h: "{{ (r.content.properties.timeseries | selectattr('data.next_1_hours', 'defined') | list)[:48] }}"
+    sensor:
+      - name: Yr forecast
+        unique_id: yr_forecast
+        icon: mdi:chart-timeline-variant
+        device_class: timestamp
+        state: "{{ r.content.properties.meta.updated_at }}"
+        attributes:
+          time: "{{ h | map(attribute='time') | list }}"
+          temperature: "{{ h | map(attribute='data.instant.details.air_temperature', default=none) | list }}"
+          temperature_low: "{{ h | map(attribute='data.instant.details.air_temperature_percentile_10', default=none) | list }}"
+          temperature_high: "{{ h | map(attribute='data.instant.details.air_temperature_percentile_90', default=none) | list }}"
+          dew_point: "{{ h | map(attribute='data.instant.details.dew_point_temperature', default=none) | list }}"
+          precipitation: "{{ h | map(attribute='data.next_1_hours.details.precipitation_amount', default=none) | list }}"
+          precipitation_min: "{{ h | map(attribute='data.next_1_hours.details.precipitation_amount_min', default=none) | list }}"
+          precipitation_max: "{{ h | map(attribute='data.next_1_hours.details.precipitation_amount_max', default=none) | list }}"
+          precipitation_probability: "{{ h | map(attribute='data.next_1_hours.details.probability_of_precipitation', default=none) | list }}"
+          thunder_probability: "{{ h | map(attribute='data.next_1_hours.details.probability_of_thunder', default=none) | list }}"
+          wind_speed: "{{ h | map(attribute='data.instant.details.wind_speed', default=none) | list }}"
+          wind_speed_low: "{{ h | map(attribute='data.instant.details.wind_speed_percentile_10', default=none) | list }}"
+          wind_speed_high: "{{ h | map(attribute='data.instant.details.wind_speed_percentile_90', default=none) | list }}"
+          wind_gust: "{{ h | map(attribute='data.instant.details.wind_speed_of_gust', default=none) | list }}"
+          wind_direction: "{{ h | map(attribute='data.instant.details.wind_from_direction', default=none) | list }}"
+          humidity: "{{ h | map(attribute='data.instant.details.relative_humidity', default=none) | list }}"
+          pressure: "{{ h | map(attribute='data.instant.details.air_pressure_at_sea_level', default=none) | list }}"
+          cloud_cover: "{{ h | map(attribute='data.instant.details.cloud_area_fraction', default=none) | list }}"
+          fog: "{{ h | map(attribute='data.instant.details.fog_area_fraction', default=none) | list }}"
+          uv_index: "{{ h | map(attribute='data.instant.details.ultraviolet_index_clear_sky', default=none) | list }}"
+          symbol: "{{ h | map(attribute='data.next_1_hours.summary.symbol_code', default=none) | list }}"
+      - name: Yr pressure
+        unique_id: yr_pressure
+        unit_of_measurement: hPa
+        device_class: atmospheric_pressure
+        state_class: measurement
+        state: "{{ h[0].data.instant.details.air_pressure_at_sea_level }}"
+      - name: Yr cloud cover
+        unique_id: yr_cloud_cover
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:cloud-percent
+        state: "{{ h[0].data.instant.details.cloud_area_fraction }}"
+      - name: Yr UV index
+        unique_id: yr_uv_index
+        state_class: measurement
+        icon: mdi:weather-sunny-alert
+        state: "{{ h[0].data.instant.details.ultraviolet_index_clear_sky | default(0) }}"
+      - name: Yr dew point
+        unique_id: yr_dew_point
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: "{{ h[0].data.instant.details.dew_point_temperature }}"
+      - name: Yr rain next hour
+        unique_id: yr_rain_next_hour
+        unit_of_measurement: mm
+        state_class: measurement
+        icon: mdi:weather-rainy
+        state: "{{ h[0].data.next_1_hours.details.precipitation_amount }}"
+      - name: Yr rain probability
+        unique_id: yr_rain_probability
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:water-percent
+        state: "{{ h[0].data.next_1_hours.details.probability_of_precipitation | default(none) }}"
+      - name: Yr rain next 24 hours
+        unique_id: yr_rain_next_24_hours
+        unit_of_measurement: mm
+        state_class: measurement
+        icon: mdi:weather-pouring
+        state: "{{ h[:24] | map(attribute='data.next_1_hours.details.precipitation_amount', default=0) | map('float', 0) | sum | round(1) }}"
+      # For the e-ink display: 24 hourly values each.
+      - name: Yr hourly temperature
+        unique_id: yr_hourly_temperature
+        icon: mdi:monitor-dashboard
+        state: "{{ h[:24] | map(attribute='data.instant.details.air_temperature', default=0) | map('float', 0) | map('round', 1) | join(',') }}"
+        attributes:
+          start: "{{ h[0].time }}"
+      - name: Yr hourly precipitation
+        unique_id: yr_hourly_precipitation
+        icon: mdi:monitor-dashboard
+        state: "{{ h[:24] | map(attribute='data.next_1_hours.details.precipitation_amount', default=0) | map('float', 0) | map('round', 1) | join(',') }}"
+      - name: Yr hourly precipitation max
+        unique_id: yr_hourly_precipitation_max
+        icon: mdi:monitor-dashboard
+        state: "{{ h[:24] | map(attribute='data.next_1_hours.details.precipitation_amount_max', default=0) | map('float', 0) | map('round', 1) | join(',') }}"
+
+  # ---- Weather warnings for the position (MET's "farevarsel"), every 15 minutes ----
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 50
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    actions:
+      - action: rest_command.met_alerts
+        response_variable: r
+      - condition: template
+        value_template: "{{ r.status == 200 and r.content.features is defined }}"
+    sensor:
+      - name: Yr weather warnings
+        unique_id: yr_weather_warnings
+        icon: mdi:alert-outline
+        state_class: measurement
+        state: "{{ r.content.features | count }}"
+        attributes:
+          # highest level among them: none, yellow, orange or red
+          level: >-
+            {% set c = r.content.features | map(attribute='properties.riskMatrixColor') | map('lower') | list %}
+            {{ 'red' if 'red' in c else ('orange' if 'orange' in c else ('yellow' if 'yellow' in c else 'none')) }}
+          warnings: >-
+            {% set ns = namespace(a=[]) %}
+            {% for f in r.content.features %}{% set p = f.properties %}
+            {% set ns.a = ns.a + [{'event': p.eventAwarenessName, 'level': p.riskMatrixColor | lower, 'area': p.area,
+              'description': p.description, 'consequences': p.consequences, 'instruction': p.instruction,
+              'start': f.when.interval[0], 'end': f.when.interval[1], 'certainty': p.certainty, 'web': p.web}] %}
+            {% endfor %}{{ ns.a }}
+
+      # For the e-ink display: "level,Event" of the most serious warning, "none" without one.
+      - name: Yr warning
+        unique_id: yr_warning
+        icon: mdi:monitor-dashboard
+        state: >-
+          {% set ns = namespace(o='none') %}
+          {% for lvl in ['yellow', 'orange', 'red'] %}{% for x in r.content.features if x.properties.riskMatrixColor | lower == lvl %}
+          {% set ns.o = lvl ~ ',' ~ x.properties.eventAwarenessName %}{% endfor %}{% endfor %}{{ ns.o }}
+
+  # ---- Air quality forecast (MET with the Norwegian Environment Agency), every 30 minutes ----
+  # AQI is Norway's index from 1 to 5: below 2 low, 2-3 moderate, 3-4 severe, 4 and up extreme (Yr's words).
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/30"
+        seconds: 15
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    actions:
+      - action: rest_command.met_airquality
+        response_variable: r
+      - condition: template
+        value_template: "{{ r.status == 200 and r.content.data.time | count > 0 }}"
+      - variables:
+          # from the current hour on, at most 48 hours
+          ts: >-
+            {{ (r.content.data.time | selectattr('from', 'ge', (utcnow() - timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')) | list)[:48] }}
+      - condition: template
+        value_template: "{{ ts | count > 0 }}"
+    sensor:
+      - name: Yr air quality
+        unique_id: yr_air_quality
+        icon: mdi:air-filter
+        state: >-
+          {% set v = ts[0].variables.AQI.value | float(0) %}
+          {{ 'Low' if v < 2 else ('Moderate' if v < 3 else ('Severe' if v < 4 else 'Extreme')) }}
+        attributes:
+          time: "{{ ts | map(attribute='from') | list }}"
+          aqi: "{{ ts | map(attribute='variables.AQI.value') | map('round', 2) | list }}"
+          pm25: "{{ ts | map(attribute='variables.pm25_concentration.value') | map('round', 1) | list }}"
+          pm10: "{{ ts | map(attribute='variables.pm10_concentration.value') | map('round', 1) | list }}"
+          no2: "{{ ts | map(attribute='variables.no2_concentration.value') | map('round', 1) | list }}"
+          o3: "{{ ts | map(attribute='variables.o3_concentration.value', default=none) | list }}"
+      - name: Yr air quality index
+        unique_id: yr_air_quality_index
+        state_class: measurement
+        icon: mdi:air-filter
+        state: "{{ ts[0].variables.AQI.value | round(1) }}"
+      - name: Yr PM2.5
+        unique_id: yr_pm25
+        unit_of_measurement: "µg/m³"
+        device_class: pm25
+        state_class: measurement
+        state: "{{ ts[0].variables.pm25_concentration.value | round(1) }}"
+      - name: Yr PM10
+        unique_id: yr_pm10
+        unit_of_measurement: "µg/m³"
+        device_class: pm10
+        state_class: measurement
+        state: "{{ ts[0].variables.pm10_concentration.value | round(1) }}"
+      - name: Yr NO2
+        unique_id: yr_no2
+        unit_of_measurement: "µg/m³"
+        device_class: nitrogen_dioxide
+        state_class: measurement
+        state: "{{ ts[0].variables.no2_concentration.value | round(1) }}"
+
+  # ---- UV: the highest clear-sky index in the next 24 hours; and the air/UV line for the e-ink display ----
+  - sensor:
+      - name: Yr UV max next 24 hours
+        unique_id: yr_uv_max_24h
+        state_class: measurement
+        icon: mdi:weather-sunny-alert
+        availability: "{{ state_attr('sensor.yr_forecast', 'uv_index') is not none }}"
+        state: "{{ state_attr('sensor.yr_forecast', 'uv_index')[:24] | map('float', 0) | max | round(1) }}"
+      # "air quality word,index,UV now,UV max next 24 h"
+      - name: Yr air text
+        unique_id: yr_air_text
+        icon: mdi:monitor-dashboard
+        state: >-
+          {{ states('sensor.yr_air_quality') }},{{ states('sensor.yr_air_quality_index') }},{{ states('sensor.yr_uv_index') | float(0) | round(0) | int }},{{ states('sensor.yr_uv_max_next_24_hours') | float(0) | round(0) | int }}
+
+  # ---- Compared with your own outdoor sensor ----
+  - sensor:
+      - name: Outside minus Yr temperature
+        unique_id: outside_minus_yr_temperature
+        unit_of_measurement: "°C"
+        state_class: measurement
+        icon: mdi:thermometer-lines
+        state: "{{ (states('sensor.example_outdoor_temperature') | float - states('sensor.yr_temperature') | float) | round(1) }}"
+        availability: "{{ has_value('sensor.example_outdoor_temperature') and has_value('sensor.yr_temperature') }}"
+      - name: Outside minus Yr humidity
+        unique_id: outside_minus_yr_humidity
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:water-percent
+        state: "{{ (states('sensor.example_outdoor_humidity') | float - states('sensor.yr_humidity') | float) | round(0) }}"
+        availability: "{{ has_value('sensor.example_outdoor_humidity') and has_value('sensor.yr_humidity') }}"

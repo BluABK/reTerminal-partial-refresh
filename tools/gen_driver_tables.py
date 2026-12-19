@@ -5,7 +5,7 @@ Usage: python -I gen_driver_tables.py TOOLS_DIR OUT.h NAME=STOCK.bin,CALM.bin[,F
 TOOLS_DIR is the tools folder of github.com/jonasniesner/epaper-lut-research (its codec and timing model).
 One NAME=... argument per temperature band: the built-in table as read from the chip in that band, and the calm
 table build_calm.py made from it. FLAG is the build_calm.py option the calm table was built with, if any
-(--keep-row2, --keep-rows12, --row2-repeats=A,B is not supported here; --white-from-black=N). NAME must be a C identifier (for example T25C). The header goes next to
+(--keep-row2, --keep-rows12, --white-from-black=N, --white-reset=N, --blue-kick=F/E; --row2-repeats is not supported here). Several flags: separate them with commas. NAME must be a C identifier (for example T25C). The header goes next to
 your device YAML; it holds the panel vendor's waveform data, so keep it out of public repositories.
 """
 import hashlib, os, re, subprocess, sys, tempfile
@@ -35,7 +35,7 @@ def main():
     for spec in specs:
         name, files = spec.split("=", 1)
         sp, cp, *flags = files.split(",")
-        assert all(f in ("--keep-row2", "--keep-rows12") or f.startswith("--white-from-black=") for f in flags), flags
+        assert all(f in ("--keep-row2", "--keep-rows12") or f.startswith(("--white-from-black=", "--white-reset=", "--blue-kick=")) for f in flags), flags
         wfk = any(f.startswith("--white-from-black=") for f in flags)
         assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), name
         stock, calm = open(sp, "rb").read(), open(cp, "rb").read()

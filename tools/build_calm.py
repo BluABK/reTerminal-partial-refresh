@@ -1,6 +1,6 @@
 """Build the 'calm partial' table for the reTerminal E1002 from its own stock set.
 
-Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N]
+Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N] [--white-reset=N] [--blue-kick=F/E]
 
 --keep-row2 keeps row 2 even where it is charge-neutral (see below). Use it for a range where the calm table
 leaves the new colour dependent on the old one (patches of one colour that differ in shade in the calm test).
@@ -18,6 +18,16 @@ table leaves empty, and leaves the white slot itself as the vendor made it. The 
 that go from black to white and code 1 to all other pixels that turn white. On our unit the short waveform gave
 a clean white from black and from blue, and a yellowish one from red (2026-12-19). With slot 7 in use the
 border must be moved to slot 4 (CDI 9F in place of FF); the driver and the test firmware do that.
+--white-reset=N (needs --white-from-black) replaces the white slot itself: N frames of S, N frames of K, a short
+pause, then the white-from-black waveform. The S and K pulses bring a pixel of any colour to black the quiet way,
+and the short white then works as it does from black. Measured on our unit in the 25.5 C range with N = 47:
+about 5 brightness swings where the vendor's white makes about 86, in 10 s, and the white is the same from every
+starting colour (very slightly warmer than the vendor's white). This changes the vendor's waveform. Test before use.
+--blue-kick=F/E changes the blue slot: the vendor's blue is a long weak pulse train with a strong K "kick" of a
+few frames in every repeat, and each kick is a visible dip. With this option the kick is F frames long and, in
+the main train, only every E-th repeat has one; the pre-pulse grows by the charge the kicks no longer carry.
+Measured with 1/3: the same blue within what a webcam can tell, with about a sixth of the flicker. With no kicks
+at all, or with weak kicks, blue came out darker and greyer. This changes the vendor's waveform. Test before use.
 
 Idea (after epaper-lut-research's S3 "flashing partial, no shake"), adapted to this panel's row structure:
   stock slot = row 0 (balancing pre-pulse + level-0 dwell), row 1 (S/K shake, with VCOM swing in the LUTC),
@@ -86,6 +96,15 @@ for a in sys.argv[4:]:
     if a.startswith("--white-from-black="):
         WFK = int(a.split("=", 1)[1]); assert WFK >= 0 and WHITE_ROW3 is None
 WFK_SLOT = 7
+WRESET = None   # --white-reset=N
+BLUEK = None    # --blue-kick=F/E
+BLUE = 5
+for a in sys.argv[4:]:
+    if a.startswith("--white-reset="):
+        WRESET = int(a.split("=", 1)[1]); assert 10 <= WRESET <= 120 and WFK is not None, "--white-reset needs --white-from-black"
+    if a.startswith("--blue-kick="):
+        BLUEK = tuple(int(x) for x in a.split("=", 1)[1].split("/")); assert len(BLUEK) == 2 and BLUEK[0] >= 1 and BLUEK[1] >= 1
+CHANGED = set()   # slots whose track is deliberately not the vendor's
 def row2_of(rows):
     r = rows[2]
     if ROW2_REP is None: return r
@@ -132,6 +151,39 @@ if WFK is not None:
     assert abs(q7 - q1) <= 0.5, f"white-from-black slot: charge {q7} against the white slot's {q1}"
     print("slot 7 = white from black: row 3 %d -> %d repeats, pre-pulse %d -> %d frames, net charge %.2f (white slot %.2f)"
           % (r3.RB, WFK, pre_of[WHITE][1], n_pre, q7, q1))
+if WRESET is not None:
+    P = s6.Phase
+    tracks[WHITE] = [s6.Row(1, 1, 0, [P("S", WRESET), P("K", WRESET), P("", 10)] + [P("", 0)] * 3)] + list(tracks[WFK_SLOT])
+    q1n = recipe.q_rows(tracks[WHITE], V)
+    assert abs(q1n - recipe.q_rows(tracks[WFK_SLOT], V)) < 1e-9 and abs(q1n) <= 1.0
+    CHANGED.add(WHITE)
+    print("white slot = S%d K%d, pause, then the white-from-black waveform: %d frames, net charge %.2f" % (WRESET, WRESET, s6.rows_frames(tracks[WHITE]), q1n))
+if BLUEK is not None:
+    F, E = BLUEK; P = s6.Phase; nl = s6.norm_level
+    rows = s6.live_rows(t.slots[BLUE].rows); main, tail_, rest = rows[3], rows[4], rows[5:]
+    def kick_group(r):      # B group = weak pulse then K kick, nothing else; returns (weak level, frames, kick frames)
+        b = [p for p in r.phases[3:] if p.tp]
+        assert r.M == 1 and r.RA == 1 and len(b) == 2 and nl(b[0].level) not in ("", "K", "S") and nl(b[1].level) == "K", "blue row layout"
+        return b[0].level, b[0].tp, b[1].tp
+    lv, n, kf = kick_group(main); lv2, n2, kf2 = kick_group(tail_)
+    assert F <= kf and F <= kf2 and nl(pre_of[BLUE][0]) == "K"
+    kicked = lambda lvl, fr, kfr: [P(lvl, fr), P("K", F)] + ([P("", kfr - F)] if kfr > F else [])
+    fill = lambda ph: ph + [P("", 0)] * (3 - len(ph))
+    lead = s6.Row(1, 1, 0, list(main.phases[:3]) + [P("", 0)] * 3)
+    if E == 1:
+        new_main = [s6.Row(1, 1, main.RB, list(main.phases[:3]) + fill(kicked(lv, n, kf)))]
+    else:
+        new_main = ([lead] if lead.frames() else []) + [s6.Row(round(main.RB / E), E - 1, 1, fill([P(lv, n), P("", kf)]) + fill(kicked(lv, n, kf)))]
+    new_tail = s6.Row(1, 1, tail_.RB, list(tail_.phases[:3]) + fill(kicked(lv2, n2, kf2)))
+    body = new_main + [new_tail] + list(rest)
+    n_pre = int(round(recipe.q_rows(body, V)))            # K frames are -1 each
+    assert pre_of[BLUE][1] <= n_pre <= 500
+    pre = s6.Row(1, 1, 0, ([P("K", n_pre)] if n_pre <= 250 else [P("K", 250), P("K", n_pre - 250)]) + [P("", 0)] * (5 if n_pre <= 250 else 4))
+    tracks[BLUE] = [pre] + body
+    assert len(tracks[BLUE]) <= 7 and abs(recipe.q_rows(tracks[BLUE], V)) <= 0.5
+    CHANGED.add(BLUE)
+    print("blue slot: kick %d frames in every %s repeat, pre-pulse %d -> %d frames, %d frames, net charge %.2f"
+          % (F, "" if E == 1 else "%d." % E, pre_of[BLUE][1], n_pre, s6.rows_frames(tracks[BLUE]), recipe.q_rows(tracks[BLUE], V)))
 L_new = max(s6.rows_frames(r) for r in tracks.values())
 stock_rate = s6.val(src[6])
 assert {r["rate"] for r in s6.lutc_rows_raw(src) if r["M"] and (r["RA"] or r["RB"])} == {stock_rate}, "stock LUTC rate codes"
@@ -145,7 +197,7 @@ assert d.block_frames()["LUTC"] == L and d.block_frames()[4] == 0 and d.block_fr
 assert not s6.lutc_swing_bits(out), "LUTC swings VCOM"
 assert [(v, rt, n) for v, rt, n in s6.lutc_timeline(out)] == [("0", stock_rate, L)], "LUTC timeline"
 for k in COLOURS:
-    if k == WHITE and WHITE_ROW3 is not None:
+    if (k == WHITE and WHITE_ROW3 is not None) or k in CHANGED:
         continue      # deliberately not the stock track; its charge was checked above and the lint checks it again
     stock = t.slots[k].rows
     want = s6.merge_segments([(s6.norm_level(pre_of[k][0]), pre_of[k][1])] +

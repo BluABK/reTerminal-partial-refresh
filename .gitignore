@@ -1,0 +1,11 @@
+# The panel vendor's waveform data, in any form: never commit it.
+*.bin
+e1002_tables.h
+epd_calm_tables.h
+# Device logs can contain table dumps.
+*.log
+logs/
+# Secrets and build output
+secrets.yaml
+.esphome/
+__pycache__/

@@ -1,0 +1,52 @@
+# Read-only probe of the display controller: no power-on, no refresh. See docs/recreate.md, step 1.
+# Press "Probe display chip" and save the device log; tools/table_from_log.py turns it into a .bin file.
+esphome:
+  name: reterminal
+  friendly_name: reTerminal
+  min_version: 2025.11.1
+  includes: [epd_probe.h]
+  on_boot:
+    priority: 600
+    then:
+      - output.turn_on: battery_enable
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # If it cannot join (wrong or changed details), it opens its own hotspot "reTerminal Fallback"
+  # after a minute; join it from a phone and enter the Wi-Fi details again, no USB needed.
+  ap:
+    ssid: reTerminal Fallback
+    password: !secret ap_password
+
+captive_portal:
+
+output:
+  - platform: gpio
+    id: battery_enable
+    pin: GPIO21
+
+button:
+  - platform: template
+    name: Probe display chip
+    on_press:
+      - lambda: epdprobe::run();

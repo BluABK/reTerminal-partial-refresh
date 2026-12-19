@@ -1,0 +1,137 @@
+# Example ESPHome config for the Seeed reTerminal E1002 using the e1002_calm display driver.
+# A clock and two values from Home Assistant; redraws only the pixels that changed.
+#
+# Before this compiles you need e1002_tables.h next to this file. It is generated from YOUR panel's own
+# waveform table (docs/recreate.md) and is not part of the repository.
+# Copy components/e1002_calm next to this file as components/e1002_calm (or point `path:` at it).
+#
+# Secrets (secrets.yaml): wifi_ssid, wifi_password, api_key, ota_password.
+
+esphome:
+  name: reterminal-example
+  friendly_name: reTerminal example
+  min_version: 2025.11.1
+  includes:
+    - e1002_tables.h
+  on_boot:
+    priority: 600   # before the display's setup (priority 400): the tables must be registered first
+    then:
+      - lambda: e1002_tables::register_bands(id(epaper));
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [e1002_calm]
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:   # the driver keeps three frame buffers of 192 kB in PSRAM
+  mode: octal
+  speed: 80MHz
+
+logger:
+  task_log_buffer_size: 4096B   # the driver logs from its own task
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time:
+      # Redraw as each minute begins. Only the digits that changed are driven.
+      - seconds: 0
+        then:
+          - component.update: epaper
+
+sensor:
+  # Replace with entities of your own.
+  - { platform: homeassistant, id: room_t, entity_id: sensor.example_room_temperature, internal: true }
+  - { platform: homeassistant, id: room_h, entity_id: sensor.example_room_humidity, internal: true }
+
+binary_sensor:
+  # The green button on the device: a normal full redraw, which cleans the picture.
+  - platform: gpio
+    name: Green button
+    pin: { number: GPIO3, mode: INPUT_PULLUP, inverted: true }
+    on_press:
+      - lambda: id(epaper).request_full_refresh();
+      - component.update: epaper
+
+button:
+  - platform: template
+    name: Refresh display          # changed pixels only
+    on_press:
+      - component.update: epaper
+  - platform: template
+    name: Full refresh             # the panel's own waveform, whole screen
+    on_press:
+      - lambda: id(epaper).request_full_refresh();
+      - component.update: epaper
+
+switch:
+  # Off: every redraw is a normal full one (the panel's own waveform only).
+  - platform: template
+    name: Calm refresh
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+    turn_on_action:
+      - lambda: id(epaper).set_calm_enabled(true);
+    turn_off_action:
+      - lambda: id(epaper).set_calm_enabled(false);
+
+text_sensor:
+  # What the last redraw was: "calm", "full", "unchanged" or "failed", with its numbers.
+  - platform: template
+    name: Last refresh
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      char buf[96];
+      snprintf(buf, sizeof(buf), "%s, %.1f s, %u px changed, %d since full, %d table(s)%s", id(epaper).last_kind(),
+               id(epaper).last_ms() / 1000.0f, (unsigned) id(epaper).last_changed_pixels(),
+               id(epaper).calm_since_full(), id(epaper).band_count(), id(epaper).calm_blocked() ? ", calm blocked" : "");
+      return std::string(buf);
+
+font:
+  - { file: "gfonts://Inter@700", id: f_huge, size: 96, glyphs: "0123456789.,:-°C% " }
+  - { file: "gfonts://Inter@600", id: f_mid,  size: 28, glyphsets: [GF_Latin_Core] }
+
+display:
+  # Pins default to the reTerminal E1002's wiring (clk 7, data 9, cs 10, dc 11, reset 12, busy 13).
+  # The driver drives them itself, so there is no `spi:` block.
+  - platform: e1002_calm
+    id: epaper
+    update_interval: never        # redraws come from the triggers above
+    max_partials: 8               # calm redraws between two automatic full ones; see docs/driver.md
+    max_changed_percent: 40       # above this share of changed pixels: a full redraw
+    lambda: |-
+      // Use pure colours only: black, white, red, yellow, blue, green. Fonts are 1 bit per pixel by default,
+      // which is what you want here (no grey edge pixels).
+      const auto BLACK = Color(0, 0, 0, 0);
+      const auto WHITE = Color(255, 255, 255, 0);
+      const auto RED   = Color(255, 0, 0, 0);
+      it.fill(WHITE);
+      it.filled_rectangle(0, 0, 800, 44, BLACK);
+      it.print(16, 22, id(f_mid), WHITE, TextAlign::CENTER_LEFT, "Example");
+      auto now = id(ha_time).now();
+      if (now.is_valid())
+        it.strftime(400, 150, id(f_huge), BLACK, TextAlign::CENTER, "%H:%M", now);
+      if (!std::isnan(id(room_t).state))
+        it.printf(200, 330, id(f_huge), id(room_t).state > 24 ? RED : BLACK, TextAlign::CENTER, "%.1f°", id(room_t).state);
+      if (!std::isnan(id(room_h).state))
+        it.printf(600, 330, id(f_huge), BLACK, TextAlign::CENTER, "%.0f%%", id(room_h).state);

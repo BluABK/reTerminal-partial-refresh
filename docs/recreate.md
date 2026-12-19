@@ -63,6 +63,11 @@ The builder first checks that your table has the layout it knows (see
 2 charge-neutral and the same in every slot. **If it stops with an assertion, your table is different and this
 recipe does not apply as it is.** Do not edit the checks away; work out the structure first.
 
+Options that make the changed pixels flicker less (`--white-from-black=0 --white-reset=47 --blue-kick=1/3
+--red-no-pause --green-open=2`) exist for the 25.5 °C band of the test unit. They change the vendor's waveforms,
+each checks the row layout it was worked out for, and each was chosen by filming variants on one panel: read
+"Quieter waveforms" in [testing.md](testing.md) and test on yours before relying on them. Start without them.
+
 It then prints the frame count, the refresh time, the register values to use, and the lint result. The lint at
 nominal voltages must pass. The two "measured rails" variants are printed for information: they fail for the
 test unit's built-in table too, so they say nothing about the custom one.

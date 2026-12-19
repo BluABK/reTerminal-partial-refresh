@@ -180,14 +180,65 @@ to slot 4 (CDI `9F`). Results on the test unit, warmest band:
 - the redraw time is unchanged (19.4 s): the short waveform waits at the start, so those pixels stay black for
   the first eleven seconds and turn white in the last eight.
 
-Not done: the same for the four colder bands (their tables have a different row layout), and a short waveform
-for any other transition.
+Not done: the same for the four colder bands (their tables have a different row layout).
+
+### Quieter waveforms for white, blue, red and green (warmest band)
+
+After the black-to-white result, every colour's waveform was taken apart the same way, in the 25.5 °C band
+only. The method is in "Trying variants" below: up to seven versions of one colour's waveform in one refresh,
+each from all six starting colours, filmed at 30 frames a second, with the vendor's version in the columns
+between them as the reference.
+
+What the vendor's waveforms do to a pixel that changes, and what was found:
+
+| To | Vendor's waveform | Finding | Option | Result |
+|---|---|---|---|---|
+| Black | one push | already quiet | none | 1 to 2 swings |
+| White | 40 short white pulses, each with a one-frame black kick | The kicks are what clears yellow out of the white; weak kicks do not. From black no kicks are needed. So: bring any colour to black first (47 frames of S, 47 of K), then the short white. | `--white-from-black=0 --white-reset=47` | about 5 swings (was about 86), 10 s, the same white from every colour, very slightly warmer than the vendor's |
+| Blue | 59 weak pulses, each with a two-frame black kick | No kicks: darker, greyer blue. Weak kicks: greyer. A one-frame kick in every third repeat: same blue. | `--blue-kick=1/3` | flicker travel down by about 70 % |
+| Red | 32 repeats of a one-frame S kick, a pause, a weak pulse | Fewer or weaker kicks: duller red. The pause is where the kick shows; without it the kick is hidden. | `--red-no-pause` | 2 to 3 swings, 6 s shorter, same red |
+| Green | 10 strong S/K pulse pairs, then a forming train | The opening pairs are most of the flicker and make the green less dependent on the colour before. Two of them are enough within what the webcam can tell. | `--green-open=2` | flicker travel down by about 40 % |
+| Yellow | few pulses | not changed (the page hardly uses it) | none | about 6 swings |
+
+"Swings" are brightness reversals of more than 10 levels as the camera sees them; "flicker travel" is the
+brightness path beyond the net change. Both depend on the camera settings, so they are compared inside one
+video only.
+
+All four options together, on all 30 colour-to-colour changes in one refresh: every stripe even, end colours
+as close to an untouched patch as with the vendor's waveforms (the differences are inside the camera's noise),
+refresh time 21.6 s (the blue slot is now the longest). On the dashboard this is what runs since 2026-12-19.
+
+Limits of this result:
+
+- **One unit, one band, one evening.** The four colder bands still use the vendor's waveforms for changed
+  pixels; their rows are laid out differently and each needs the same work at its own temperature.
+- **Judged by a webcam** under room light. Blue and green are dark on this panel and the camera sees little
+  colour in them; a deliberately crippled green did show up, a subtle shift might not. Look at your own panel.
+- **These are changes to the vendor's waveforms**, not selections from them as the calm table itself is. Every
+  slot is still charge-balanced (the builder refuses anything else), but nothing is known about the long term.
+- Green still flickers (its forming train is 15 strong pulses); no shorter version held its colour.
+
+### Trying variants
+
+`firmware/waveform-test` takes a table over the API (action `run_variant`), with a code for every patch of the
+middle and right test boxes, so a new waveform needs no firmware build. `tools/variant_lab.py` builds tables
+from rows written as text, checks charge balance and lint, runs prime and the variant, and films it;
+`tools/variant_measure.py` reads the patches out of the video. One round takes about 75 seconds. Notes:
+
+- Put the vendor's waveform in every other column and compare each variant with its neighbours in the same
+  row. Light and glare differ across the panel by more than most of the effects you are looking for.
+- Run each comparison twice with the columns swapped. Some positions always read brighter.
+- Fix the camera's focus, gain and gamma, and do not compare numbers across settings. A webcam that refocuses
+  whenever a program opens it needs something holding it open and setting the focus.
+- A one-frame pulse (20 ms) is shorter than a camera frame at 30 a second. Trust "flicker travel" over the
+  swing count.
 
 ## What has not been tested
 
 - **More than 125 calm redraws without a full one**, and more than 30 under controlled light. Neither run
   gives a sign of a limit, but that is where the data ends.
 - **Days and weeks.** Long-term effects need time, not tests.
+- **Long runs with the changed waveforms** (white reset, blue, red, green): they went into use on 2026-12-19.
 - **Long runs in the colder bands.** The 30- and 125-redraw runs were in the warmest band only. The other
   four bands had the single-refresh tests above and, for 20.5 to 25.0 °C, an evening of normal use.
 - **Above 27 °C and below 9.5 °C chip temperature.** There may be more bands there; none has been seen.

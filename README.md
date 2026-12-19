@@ -40,8 +40,8 @@ whole-screen voltage swing are dropped.
 | [examples/reterminal-example.yaml](examples/reterminal-example.yaml) | A small config that uses it |
 | [examples/dashboard/](examples/dashboard/) | A full dashboard page (clock, rooms, weather from MET Norway / Yr, graphs) with its Home Assistant side |
 | [firmware/probe/](firmware/probe/) | Read-only firmware that reads the chip's revision, temperature and built-in table |
-| [firmware/waveform-test/](firmware/waveform-test/) | Test firmware: four steps from "upload and read back" to one custom refresh |
-| [tools/](tools/) | Table extraction, the custom-table builder, header generators, camera comparison |
+| [firmware/waveform-test/](firmware/waveform-test/) | Test firmware: four steps from "upload and read back" to one custom refresh, and runs of tables sent over the API |
+| [tools/](tools/) | Table extraction, the custom-table builder, header generators, camera comparison, the variant lab (try and film waveform variants) |
 | [docs/](docs/) | How it works, measurements, safety, step-by-step guide, driver reference, test results, page design |
 
 ## Documentation
@@ -80,5 +80,5 @@ using it unattended.
 
 ## Status
 
-Working on the test unit since December 2026, with tables for five temperature bands. See [docs/testing.md](docs/testing.md) for what has and has not
+Working on the test unit since December 2026, with tables for five temperature bands. In the warmest band the changed pixels also use quieter versions of the white, blue, red and green waveforms (measured, optional, one unit). See [docs/testing.md](docs/testing.md) for what has and has not
 been verified.

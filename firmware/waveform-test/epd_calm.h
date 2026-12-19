@@ -11,6 +11,8 @@
 //              table's VCOM swing wipes pixels on the hold code. Tests the register-table path (select bit, PWR,
 //              VDCS, PLL) with a known waveform: time and colours must match the stock refresh.
 //   calm()     The CUSTOM table. Right box: the patches whose colour changes are driven to the target pattern.
+//   variant()  A table sent over the API (action run_variant) with a code for every patch of the middle and right
+//              boxes: for trying waveforms without building firmware. See tools/variant_lab.py and docs/testing.md.
 //
 // Safety rules implemented (from epaper-lut-research docs/safety.md, plus our own):
 //   - only volatile registers are written; no command outside the ones in this file is ever sent
@@ -22,7 +24,9 @@
 //   - rails (PWR), VCOM (VDCS) and frame rate (PLL) are the stock set's own values
 //   - power off with its data byte (02 00) after every refresh; a waveform is never cut by a reset unless BUSY
 //     stays low past the timeout
-//   - at most MAX_CUSTOM register-table refreshes per boot
+//   - at most MAX_CUSTOM register-table refreshes per boot (200: a variant session is many short runs)
+//   - a table that arrives over the API has not been checked by this firmware for charge balance: the PC tool
+//     does that before sending; here only the header, the length and the read-back are checked
 //   - park() at boot: wait for a running refresh, power off, reset, deep sleep
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
@@ -32,6 +36,7 @@
 #include "epd_calm_tables.h"
 #include <atomic>
 #include <cstring>
+#include <string>
 #include <initializer_list>
 
 namespace epdcalm {
@@ -39,13 +44,13 @@ static const char *const TAG = "epdcalm";
 static const gpio_num_t CLK = GPIO_NUM_7, SDA = GPIO_NUM_9, CS = GPIO_NUM_10, DC = GPIO_NUM_11, RST = GPIO_NUM_12,
                         BUSY = GPIO_NUM_13;
 static const int W = 800, H = 480;
-static const int MAX_CUSTOM = 8;                     // replica + calm refreshes per boot (four temperature ranges)
+static const int MAX_CUSTOM = 200;                     // replica + calm refreshes per boot (four temperature ranges)
 static const uint8_t HOLD = 4;                       // empty slot in the stock set and in the custom table
 static const uint8_t COL[6] = {0, 1, 2, 3, 5, 6};    // K W Y R B G (stock colour codes)
 // Test boxes: 6 x 6 patches of 36 px with an 8 px white margin.
 static const int PATCH = 36, MARGIN = 8, BOX = 6 * PATCH + 2 * MARGIN;   // 232
 static const int BOX_Y = 124, BOX_L_X = 20, BOX_M_X = 284, BOX_R_X = 548;
-enum Action { DRY_RUN = 0, PRIME = 1, REPLICA = 2, CALM = 3, PARK = 9 };
+enum Action { DRY_RUN = 0, PRIME = 1, REPLICA = 2, CALM = 3, VARIANT = 4, PARK = 9 };
 
 static std::atomic<bool> busy_flag{false};
 static int custom_count = 0;
@@ -413,12 +418,42 @@ inline void do_custom(bool calm) {
   park("after register-table refresh");   // back to reset state: OTP mode, built-in table, then deep sleep
 }
 
+
+// --- Variant runs: a table and two 6 x 6 code maps (middle box, right box; row = prior colour, column = target)
+// sent over the API. The table is linted on the PC before it is sent, and read back here before power-on.
+static uint8_t VT[800];
+static uint8_t VMAP[2][36];
+static uint8_t VCDI = 0x9F;
+static uint32_t VTIMEOUT = 60000;
+inline uint8_t px_variant(int x, int y) {
+  int r = 0, c = 0;
+  if (box_patch(x, y, BOX_M_X, &r, &c) == 2) return VMAP[0][r * 6 + c];
+  if (box_patch(x, y, BOX_R_X, &r, &c) == 2) return VMAP[1][r * 6 + c];
+  return HOLD;
+}
+inline void do_variant() {
+  setup_pins();
+  ESP_LOGI(TAG, "=== variant: register table %d this boot, cdi %02X", custom_count + 1, VCDI);
+  if (custom_count >= MAX_CUSTOM) { ESP_LOGE(TAG, "limit reached"); return; }
+  float temp = 0;
+  if (!hw_reset() || !check_chip_and_band(&temp)) { ESP_LOGE(TAG, "checks failed: no refresh"); park("checks failed"); return; }
+  if (memcmp(VT, B->stock, 7) != 0) { ESP_LOGE(TAG, "variant table header is not this range's: no refresh"); park("wrong range"); return; }
+  stock_init();
+  if (!upload_table(VT, "variant", VCDI)) { park("upload check failed"); return; }
+  send_frame(px_variant);
+  custom_count++;
+  int took = refresh_and_power_off(VTIMEOUT);
+  ESP_LOGI(TAG, "variant result: %s, refresh %d ms at %.1f C, range '%s'", took >= 0 ? "OK" : "FAILED", took, temp, B->name);
+  park("after register-table refresh");
+}
+
 inline void task_fn(void *arg) {
   int what = (int) (intptr_t) arg;
   if (what == DRY_RUN) do_dry_run();
   else if (what == PRIME) do_prime();
   else if (what == REPLICA) do_custom(false);
   else if (what == CALM) do_custom(true);
+  else if (what == VARIANT) do_variant();
   else park("boot");
   busy_flag.store(false);
   vTaskDelete(nullptr);
@@ -427,6 +462,31 @@ inline void start(int what) {
   bool expected = false;
   if (!busy_flag.compare_exchange_strong(expected, true)) { ESP_LOGW(TAG, "busy, ignored"); return; }
   if (xTaskCreate(task_fn, "epdcalm", 8192, (void *) (intptr_t) what, 5, nullptr) != pdPASS) {
+    busy_flag.store(false);
+    ESP_LOGE(TAG, "could not start task");
+  }
+}
+
+inline int hexv(char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1; }
+inline void start_variant(const std::string &hex, const std::string &m0, const std::string &m1, int cdi, int timeout_s) {
+  if (hex.size() != 1600 || m0.size() != 36 || m1.size() != 36 || (cdi != 0x9F && cdi != 0xFF) || timeout_s < 5 || timeout_s > 120) {
+    ESP_LOGE(TAG, "variant: bad arguments (%u %u %u)", (unsigned) hex.size(), (unsigned) m0.size(), (unsigned) m1.size()); return;
+  }
+  bool expected = false;
+  if (!busy_flag.compare_exchange_strong(expected, true)) { ESP_LOGW(TAG, "busy, ignored"); return; }
+  bool ok = true;
+  for (int i = 0; i < 800 && ok; i++) {
+    int a = hexv(hex[2 * i]), b = hexv(hex[2 * i + 1]);
+    if (a < 0 || b < 0) ok = false; else VT[i] = (uint8_t) (a * 16 + b);
+  }
+  for (int i = 0; i < 36 && ok; i++) {
+    int a = hexv(m0[i]), b = hexv(m1[i]);
+    if (a < 0 || a > 7 || b < 0 || b > 7) ok = false; else { VMAP[0][i] = (uint8_t) a; VMAP[1][i] = (uint8_t) b; }
+  }
+  VCDI = (uint8_t) cdi; VTIMEOUT = (uint32_t) timeout_s * 1000;
+  if (!ok) { busy_flag.store(false); ESP_LOGE(TAG, "variant: bad characters"); return; }
+  ESP_LOGI(TAG, "variant received, table fnv %08X", (unsigned) fnv(VT, 800));
+  if (xTaskCreate(task_fn, "epdcalm", 8192, (void *) (intptr_t) VARIANT, 5, nullptr) != pdPASS) {
     busy_flag.store(false);
     ESP_LOGE(TAG, "could not start task");
   }

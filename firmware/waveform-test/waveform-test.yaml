@@ -24,6 +24,21 @@ logger:
   task_log_buffer_size: 4096B
 
 api:
+  # Variant runs (tools/variant_lab.py): a table and two code maps arrive over the API, so a new waveform can be
+  # tried without building firmware. "prime" is the same as the WF 2 button.
+  actions:
+    - action: run_variant
+      variables:
+        table: string
+        map_mid: string
+        map_right: string
+        cdi: int
+        timeout_s: int
+      then:
+        - lambda: epdcalm::start_variant(table, map_mid, map_right, cdi, timeout_s);
+    - action: prime
+      then:
+        - lambda: epdcalm::start(epdcalm::PRIME);
   reboot_timeout: 0s   # test firmware: never restart on its own (a restart could hit a running refresh)
   encryption:
     key: !secret api_key

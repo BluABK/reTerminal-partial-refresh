@@ -1,6 +1,6 @@
 """Build the 'calm partial' table for the reTerminal E1002 from its own stock set.
 
-Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N] [--white-reset=N] [--blue-kick=F/E]
+Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N] [--white-reset=N] [--blue-kick=F/E] [--red-no-pause] [--green-open=N]
 
 --keep-row2 keeps row 2 even where it is charge-neutral (see below). Use it for a range where the calm table
 leaves the new colour dependent on the old one (patches of one colour that differ in shade in the calm test).
@@ -28,6 +28,16 @@ few frames in every repeat, and each kick is a visible dip. With this option the
 the main train, only every E-th repeat has one; the pre-pulse grows by the charge the kicks no longer carry.
 Measured with 1/3: the same blue within what a webcam can tell, with about a sixth of the flicker. With no kicks
 at all, or with weak kicks, blue came out darker and greyer. This changes the vendor's waveform. Test before use.
+--red-no-pause changes the red slot: the vendor's red is a train of repeats, each a one-frame strong S kick, a
+pause, and a weak pulse. The pause is where the kick shows as a dip. With this option the pause is left out of
+every repeat (the kicks all stay: with fewer kicks, or weak ones, red came out duller). Measured: the same red,
+about a fifth of the flicker, and the slot is 6 s shorter. This changes the vendor's waveform. Test before use.
+--green-open=N changes the green slot: the vendor's green opens with repeats of a strong S pulse and a long strong
+K pulse (10 in the 25.5 C table), which are most of what a pixel turning green is seen to do, and then forms the
+colour with a second train. With this option the opening has N repeats and the pre-pulse is re-balanced (it can
+change sign). Measured with N = 2: brightness and colour as the vendor's within what a webcam can tell, about a
+third of the flicker. With N = 0 or 1 the green depended more on the colour before. This changes the vendor's
+waveform. Test before use.
 
 Idea (after epaper-lut-research's S3 "flashing partial, no shake"), adapted to this panel's row structure:
   stock slot = row 0 (balancing pre-pulse + level-0 dwell), row 1 (S/K shake, with VCOM swing in the LUTC),
@@ -105,6 +115,13 @@ for a in sys.argv[4:]:
     if a.startswith("--blue-kick="):
         BLUEK = tuple(int(x) for x in a.split("=", 1)[1].split("/")); assert len(BLUEK) == 2 and BLUEK[0] >= 1 and BLUEK[1] >= 1
 CHANGED = set()   # slots whose track is deliberately not the vendor's
+RED = 3
+GREEN = 6
+GREEN_OPEN = None
+for a in sys.argv[4:]:
+    if a.startswith("--green-open="):
+        GREEN_OPEN = int(a.split("=", 1)[1]); assert GREEN_OPEN >= 0
+RED_NOPAUSE = "--red-no-pause" in sys.argv[4:]
 def row2_of(rows):
     r = rows[2]
     if ROW2_REP is None: return r
@@ -184,6 +201,33 @@ if BLUEK is not None:
     CHANGED.add(BLUE)
     print("blue slot: kick %d frames in every %s repeat, pre-pulse %d -> %d frames, %d frames, net charge %.2f"
           % (F, "" if E == 1 else "%d." % E, pre_of[BLUE][1], n_pre, s6.rows_frames(tracks[BLUE]), recipe.q_rows(tracks[BLUE], V)))
+if RED_NOPAUSE:
+    P = s6.Phase; nl = s6.norm_level
+    i = 1 + (1 if KEEP_ROW1 else 0) + (1 if KEEP_ROW2 else 0)       # index of the first forming row in the track
+    r = tracks[RED][i]; bgrp = [p for p in r.phases[3:] if p.tp]
+    assert r.M == 1 and r.RA == 1 and r.RB >= 2 and len(bgrp) == 3, "red row layout"
+    assert nl(bgrp[0].level) == "S" and bgrp[0].tp <= 2 and nl(bgrp[1].level) == "" and nl(bgrp[2].level) not in ("", "S", "K"), "red row layout"
+    new = s6.Row(1, 1, r.RB, list(r.phases[:3]) + [bgrp[0], bgrp[2], P("", 0)])
+    q0 = recipe.q_rows(tracks[RED], V)
+    tracks[RED] = tracks[RED][:i] + [new] + tracks[RED][i + 1:]
+    assert abs(recipe.q_rows(tracks[RED], V) - q0) < 1e-9
+    CHANGED.add(RED)
+    print("red slot: pause of %d frames left out of each of the %d repeats, %d frames" % (bgrp[1].tp, r.RB, s6.rows_frames(tracks[RED])))
+if GREEN_OPEN is not None:
+    P = s6.Phase; nl = s6.norm_level
+    i = 1 + (1 if KEEP_ROW1 else 0) + (1 if KEEP_ROW2 else 0)
+    r = tracks[GREEN][i]; bgrp = [p for p in r.phases[3:] if p.tp]
+    assert r.M == 1 and r.RA == 1 and GREEN_OPEN <= r.RB and len(bgrp) == 3, "green row layout"
+    assert nl(bgrp[0].level) == "" and nl(bgrp[1].level) == "S" and nl(bgrp[2].level) == "K", "green row layout"
+    body = [s6.Row(1, 1, GREEN_OPEN, list(r.phases))] + tracks[GREEN][i + 1:]
+    assert not (KEEP_ROW1 or KEEP_ROW2), "--green-open is only worked out for tables where rows 1 and 2 are dropped"
+    q = recipe.q_rows(body, V); n = int(round(abs(q))); lvl = "K" if q > 0 else "S"
+    assert n <= 250
+    tracks[GREEN] = ([s6.Row(1, 1, 0, [P(lvl, n)] + [P("", 0)] * 5)] if n else []) + body
+    assert abs(recipe.q_rows(tracks[GREEN], V)) <= 0.5
+    CHANGED.add(GREEN)
+    print("green slot: opening %d -> %d repeats, pre-pulse %s%d -> %s%d, %d frames, net charge %.2f"
+          % (r.RB, GREEN_OPEN, nl(pre_of[GREEN][0]), pre_of[GREEN][1], lvl, n, s6.rows_frames(tracks[GREEN]), recipe.q_rows(tracks[GREEN], V)))
 L_new = max(s6.rows_frames(r) for r in tracks.values())
 stock_rate = s6.val(src[6])
 assert {r["rate"] for r in s6.lutc_rows_raw(src) if r["M"] and (r["RA"] or r["RB"])} == {stock_rate}, "stock LUTC rate codes"

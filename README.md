@@ -71,6 +71,10 @@ using it unattended.
   init sequence and the partial-window command for this panel.
 - codeart1st's notes on the ED2208 / GDEP073E01 command set.
 
+## Licence
+
+[MIT](LICENSE). The panel vendor's waveform tables are not part of this repository and are not covered by it.
+
 ## Status
 
 Working on the test unit since December 2026. See [docs/testing.md](docs/testing.md) for what has and has not

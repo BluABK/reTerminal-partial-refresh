@@ -15,7 +15,8 @@
 // Safety rules implemented (from epaper-lut-research docs/safety.md, plus our own):
 //   - only volatile registers are written; no command outside the ones in this file is ever sent
 //   - nothing is refreshed unless the chip's revision is the one we read (01 01 04) AND the table the chip loaded
-//     at reset equals, byte for byte, the stock set everything here was built from (same temperature band)
+//     at reset equals, byte for byte, one of the stored stock sets (one per temperature range, each with the
+//     calm table built from it); that pair is then the only one used
 //   - the temperature is read before the upload, never between upload and refresh
 //   - an uploaded table is read back and must match before any power-on
 //   - rails (PWR), VCOM (VDCS) and frame rate (PLL) are the stock set's own values
@@ -38,7 +39,7 @@ static const char *const TAG = "epdcalm";
 static const gpio_num_t CLK = GPIO_NUM_7, SDA = GPIO_NUM_9, CS = GPIO_NUM_10, DC = GPIO_NUM_11, RST = GPIO_NUM_12,
                         BUSY = GPIO_NUM_13;
 static const int W = 800, H = 480;
-static const int MAX_CUSTOM = 4;                     // replica + calm refreshes per boot
+static const int MAX_CUSTOM = 8;                     // replica + calm refreshes per boot (four temperature ranges)
 static const uint8_t HOLD = 4;                       // empty slot in the stock set and in the custom table
 static const uint8_t COL[6] = {0, 1, 2, 3, 5, 6};    // K W Y R B G (stock colour codes)
 // Test boxes: 6 x 6 patches of 36 px with an 8 px white margin.
@@ -50,6 +51,7 @@ static std::atomic<bool> busy_flag{false};
 static int custom_count = 0;
 static bool pins_ready = false;
 static bool rd_saw_busy = false;     // set if the chip went busy at any point during the last rd()
+static const TestBand *B = nullptr;  // the stored pair whose stock set the chip has loaded (check_chip_and_band)
 
 inline uint32_t fnv(const uint8_t *b, size_t n) {
   uint32_t h = 0x811C9DC5u;
@@ -207,28 +209,35 @@ inline int table_diff(const uint8_t *ref, int n, int *first, bool *went_busy) {
 
 // After reset: revision and band check. True only if this is the chip and the stock set everything was built for.
 inline bool check_chip_and_band(float *temp_out) {
-  if (fnv(STOCK_SET, 800) != STOCK_SET_FNV || fnv(CALM_TABLE, 800) != CALM_TABLE_FNV) {
-    ESP_LOGE(TAG, "embedded tables corrupt"); return false;
-  }
+  B = nullptr;
+  for (int i = 0; i < N_BANDS; i++)
+    if (fnv(BANDS[i].stock, 800) != BANDS[i].stock_fnv || fnv(BANDS[i].calm, 800) != BANDS[i].calm_fnv) {
+      ESP_LOGE(TAG, "embedded tables corrupt"); return false;
+    }
   uint8_t rev[4];
   rd(0x70, rev, 4);
   ESP_LOGI(TAG, "revision %02X %02X %02X", rev[0], rev[1], rev[2]);
   if (rev[0] != 0x01 || rev[1] != 0x01 || rev[2] != 0x04) { ESP_LOGE(TAG, "unexpected revision"); return false; }
   int first; bool wb;
-  int diff = table_diff(STOCK_SET, 800, &first, &wb);
+  table_diff(BANDS[0].stock, 800, &first, &wb);     // reads the built-in table into rbuf
   if (wb) return false;
-  if (diff) {
-    ESP_LOGE(TAG, "built-in table differs from the stored stock set in %d bytes (first at %d): other temperature band or read error", diff, first);
+  const TestBand *found = nullptr;
+  for (int i = 0; i < N_BANDS; i++) if (memcmp(rbuf + 1, BANDS[i].stock, 800) == 0) found = &BANDS[i];
+  if (found == nullptr) {
+    ESP_LOGE(TAG, "built-in table (fnv %08X) equals none of the %d stored stock sets: other temperature range or read error",
+             (unsigned) fnv(rbuf + 1, 800), N_BANDS);
     return false;
   }
   uint8_t t[2];
   rd(0x40, t, 2);
   if (!wait_cycle(20, 2000, "temperature read")) return false;
   float temp = (float) (int8_t) t[0] + ((t[1] & 0x80) ? 0.5f : 0.0f);
-  ESP_LOGI(TAG, "chip temperature %.1f C (raw %02X %02X); built-in table = stored stock set", temp, t[0], t[1]);
-  if (temp < 15.0f || temp > 35.0f) { ESP_LOGE(TAG, "temperature outside 15..35 C"); return false; }
+  ESP_LOGI(TAG, "chip temperature %.1f C (raw %02X %02X); built-in table = stored stock set '%s'", temp, t[0], t[1], found->name);
+  // Sanity bound only (the panel's working range); what decides is the table match above.
+  if (temp < 0.0f || temp > 50.0f) { ESP_LOGE(TAG, "temperature outside 0..50 C"); return false; }
   // The temperature read may reload the table on some chips: confirm it is still the same set.
-  if (table_diff(STOCK_SET, 800, &first, &wb) || wb) { ESP_LOGE(TAG, "table changed after the temperature read"); return false; }
+  if (table_diff(found->stock, 800, &first, &wb) || wb) { ESP_LOGE(TAG, "table changed after the temperature read"); return false; }
+  B = found;
   if (temp_out) *temp_out = temp;
   return true;
 }
@@ -236,10 +245,10 @@ inline bool check_chip_and_band(float *temp_out) {
 // Register-table mode and table upload, then read-back (twice: the read itself must not change the table).
 // No power-on here. Byte 799 is a don't-care for the chip and is not compared.
 inline bool upload_table(const uint8_t *table, const char *name, uint8_t cdi) {
-  cmd(0x01, CUSTOM_PWR, 6);          // PWR: strong rails as stock, weak rails = the stock set's codes
-  cmd(0x82, {CUSTOM_VDCS});          // VDCS: the stock set's VCOM code
+  cmd(0x01, B->pwr, 6);          // PWR: strong rails as stock, weak rails = the stock set's codes
+  cmd(0x82, {B->vdcs});          // VDCS: the stock set's VCOM code
   cmd(0x00, {0x5F, 0xE9});           // PSR: stock value + bit 7 of byte 2 = use the register table
-  cmd(0x30, {CUSTOM_PLL});           // PLL: fixed, the stock rate
+  cmd(0x30, {B->pll});               // PLL: fixed, the stock set's rate code
   cmd(0x50, {cdi});                  // CDI: 3F = border on slot 1 as stock; FF = border not driven (as Good Display's partial example)
   cmd(0x20, table, 800);
   for (int pass = 1; pass <= 2; pass++) {
@@ -248,7 +257,7 @@ inline bool upload_table(const uint8_t *table, const char *name, uint8_t cdi) {
     if (wb) return false;
     if (diff) {
       int same_as_stock = 0;
-      for (int i = 0; i < 799; i++) if (rbuf[i + 1] == STOCK_SET[i]) same_as_stock++;
+      for (int i = 0; i < 799; i++) if (rbuf[i + 1] == B->stock[i]) same_as_stock++;
       ESP_LOGE(TAG, "%s: read-back %d differs from the uploaded table in %d bytes (first at %d); %d of 799 bytes equal the stock set",
                name, pass, diff, first, same_as_stock);
       return false;
@@ -345,16 +354,16 @@ inline void do_dry_run() {
   bool ok = false;
   if (hw_reset() && check_chip_and_band(&temp)) {
     stock_init();
-    ok = upload_table(CALM_TABLE, "calm table", 0xFF);
+    ok = upload_table(B->calm, "calm table", 0xFF);
   } else {
     ESP_LOGE(TAG, "dry run: checks failed, nothing uploaded");
   }
   park("after dry run");
   // After the reset the chip must be back on its built-in table (wake it from deep sleep first).
   bool restored = false;
-  if (hw_reset()) {
+  if (B != nullptr && hw_reset()) {
     int first; bool wb;
-    int diff = table_diff(STOCK_SET, 800, &first, &wb);
+    int diff = table_diff(B->stock, 800, &first, &wb);
     restored = !diff && !wb;
     ESP_LOGI(TAG, "after reset: built-in table %s (%d bytes differ)", restored ? "restored" : "NOT RESTORED", diff);
   }
@@ -370,7 +379,8 @@ inline void do_prime() {
   stock_init();
   send_frame(px_prime);
   int took = refresh_and_power_off(120000);
-  ESP_LOGI(TAG, "prime result: %s, refresh %d ms at %.1f C (model: 26.66 s)", took >= 0 ? "OK" : "FAILED", took, temp);
+  ESP_LOGI(TAG, "prime result: %s, refresh %d ms at %.1f C, range '%s' (model: %u ms)", took >= 0 ? "OK" : "FAILED", took, temp,
+           B->name, (unsigned) B->prime_ms);
   park("after prime");
 }
 
@@ -384,12 +394,12 @@ inline void do_custom(bool calm) {
   if (!hw_reset() || !check_chip_and_band(&temp)) { ESP_LOGE(TAG, "checks failed: no refresh"); park("checks failed"); return; }
   stock_init();
   // The replica keeps the stock border setting so that it equals the prime refresh in everything but the table's source.
-  if (!upload_table(calm ? CALM_TABLE : STOCK_SET, name, calm ? 0xFF : 0x3F)) { park("upload check failed"); return; }
+  if (!upload_table(calm ? B->calm : B->stock, name, calm ? 0xFF : 0x3F)) { park("upload check failed"); return; }
   send_frame(calm ? px_calm : px_replica);
   custom_count++;
   int took = refresh_and_power_off(calm ? 60000 : 120000);
-  ESP_LOGI(TAG, "%s result: %s, refresh %d ms at %.1f C (model: %s)", name, took >= 0 ? "OK" : "FAILED", took, temp,
-           calm ? "19.45 s" : "26.66 s");
+  ESP_LOGI(TAG, "%s result: %s, refresh %d ms at %.1f C, range '%s' (model: %u ms)", name, took >= 0 ? "OK" : "FAILED", took, temp,
+           B->name, (unsigned) (calm ? B->calm_ms : B->replica_ms));
   park("after register-table refresh");   // back to reset state: OTP mode, built-in table, then deep sleep
 }
 

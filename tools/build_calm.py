@@ -1,6 +1,11 @@
 """Build the 'calm partial' table for the reTerminal E1002 from its own stock set.
 
-Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin
+Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12]
+
+--keep-row2 keeps row 2 even where it is charge-neutral (see below). Use it for a range where the calm table
+leaves the new colour dependent on the old one (patches of one colour that differ in shade in the calm test).
+--keep-rows12 keeps row 1 (the shake) as well, for a range where --keep-row2 is not enough. The VCOM swing that
+accompanies the shake in the stock table is still left out, so unchanged pixels stay untouched.
 
 Idea (after epaper-lut-research's S3 "flashing partial, no shake"), adapted to this panel's row structure:
   stock slot = row 0 (balancing pre-pulse + level-0 dwell), row 1 (S/K shake, with VCOM swing in the LUTC),
@@ -53,7 +58,8 @@ for k in COLOURS:
     ref1 = ref1 or seg1; ref2 = ref2 or seg2
     assert seg1 == ref1 and seg2 == ref2, f"slot {k}: rows 1/2 differ between slots"
 q_row2 = recipe.q_rows([t.slots[COLOURS[0]].rows[2]], V)
-KEEP_ROW2 = abs(q_row2) >= 1e-9      # not neutral: it is part of the balance, so it stays
+KEEP_ROW1 = "--keep-rows12" in sys.argv[4:]
+KEEP_ROW2 = KEEP_ROW1 or abs(q_row2) >= 1e-9 or "--keep-row2" in sys.argv[4:]   # not neutral: part of the balance, so it stays
 
 # --- build
 tracks = {}
@@ -61,7 +67,7 @@ for k in COLOURS:
     rows = s6.live_rows(t.slots[k].rows)
     pre = s6.Row(1, 1, 0, [s6.Phase(pre_of[k][0], pre_of[k][1])] + [s6.Phase("", 0)] * 5)
     forming = rows[3:]
-    tracks[k] = [pre] + ([rows[2]] if KEEP_ROW2 else []) + forming
+    tracks[k] = [pre] + ([rows[1]] if KEEP_ROW1 else []) + ([rows[2]] if KEEP_ROW2 else []) + forming
     q_stock = recipe.q_rows(s6.live_rows(t.slots[k].rows), V)
     q_new = recipe.q_rows(tracks[k], V)
     assert abs(q_stock - q_new) < 1e-9, f"slot {k}: charge changed {q_stock} -> {q_new}"
@@ -80,7 +86,7 @@ assert [(v, rt, n) for v, rt, n in s6.lutc_timeline(out)] == [("0", stock_rate, 
 for k in COLOURS:
     stock = t.slots[k].rows
     want = s6.merge_segments([(s6.norm_level(pre_of[k][0]), pre_of[k][1])] +
-                             [(s6.norm_level(l), n) for r in stock[(2 if KEEP_ROW2 else 3):] for l, n in r.segments()])
+                             [(s6.norm_level(l), n) for r in stock[(1 if KEEP_ROW1 else 2 if KEEP_ROW2 else 3):] for l, n in r.segments()])
     got = s6.segments(d, k)
     if got and got[0][0] == "":
         pad = got[0][1]; got = got[1:]
@@ -98,7 +104,8 @@ assert b"\x00" * 8 not in out
 open(sys.argv[3], "wb").write(out)
 print(s6.describe(out, "calm"))
 print("PWR", pwr, "| VDCS (header byte 5 decoded) 0x%02X" % s6.val(src[5]), "| stock rate code", s6.val(src[6]))
-print("row 2:", "KEPT (its net charge is %.2f S-frames, part of the balance)" % q_row2 if KEEP_ROW2 else "dropped (charge-neutral)")
+print("row 1 (shake):", "KEPT, without its VCOM swing" if KEEP_ROW1 else "dropped")
+print("row 2:", "KEPT (its net charge is %.2f S-frames)" % q_row2 if KEEP_ROW2 else "dropped (charge-neutral)")
 for pll in (stock_rate,):
     print("refresh at PLL %02X: %s s (stock %s s)" % (pll, timing.refresh_s(out, "7.3", pll), timing.refresh_s(src, "7.3", pll)))
 for name, meas in (("nominal", None), ("measured-rails 14.98", (14.98, -14.98)), ("skewed 14.82/-14.69", (14.82, -14.69))):

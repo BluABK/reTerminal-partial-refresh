@@ -56,7 +56,7 @@ void E1002Calm::add_band(const char *name, const uint8_t *stock, const uint8_t *
     ESP_LOGE(TAG, "band '%s': slot 4 or 7 is not empty; not added", name);
     return;
   }
-  if (calm_ms < 5000 || calm_ms > 40000) {
+  if (calm_ms < 5000 || calm_ms > 50000) {   // the coldest table seen runs 43.7 s
     ESP_LOGE(TAG, "band '%s': implausible refresh time; not added", name);
     return;
   }
@@ -417,8 +417,9 @@ const Band *E1002Calm::identify_band_() {
     }
     return nullptr;
   }
-  if (temp < 15.0f || temp > 35.0f) {
-    ESP_LOGE(TAG, "chip temperature %.1f C outside 15..35 C", temp);
+  // Sanity bound only (the panel's working range): what decides is that the chip's table matched a band.
+  if (temp < 0.0f || temp > 50.0f) {
+    ESP_LOGE(TAG, "chip temperature %.1f C outside 0..50 C", temp);
     return nullptr;
   }
   // The temperature read may reload the table on some chips: confirm it is still the same set.
@@ -605,7 +606,10 @@ void E1002Calm::do_refresh_() {
   const uint32_t t0 = now_ms();
   if (want_calm) {
     const Band *band = this->hw_reset_() ? this->identify_band_() : nullptr;
-    if (band != nullptr && this->last_band_ != nullptr && band != this->last_band_) {
+    if (band != nullptr && this->last_band_ != nullptr && band != this->last_band_ && !this->full_on_band_change_) {
+      ESP_LOGI(TAG, "temperature band '%s' entered (was '%s'): calm refreshes carry on", band->name, this->last_band_->name);
+      this->last_band_ = band;
+    } else if (band != nullptr && this->last_band_ != nullptr && band != this->last_band_) {
       // The chip changed temperature band since the last calm refresh: a full one first, so every calm
       // refresh of a stretch runs on the same table.
       ESP_LOGI(TAG, "temperature band '%s' entered: full refresh first", band->name);

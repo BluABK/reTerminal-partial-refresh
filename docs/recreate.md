@@ -70,7 +70,7 @@ test unit's built-in table too, so they say nothing about the custom one.
 ## Step 3: the test firmware, dry run
 
 ```
-python tools/gen_test_tables.py stock.bin calm.bin firmware/waveform-test/epd_calm_tables.h
+python -I tools/gen_test_tables.py LUT firmware/waveform-test/epd_calm_tables.h T26C=stock.bin,calm.bin
 esphome run firmware/waveform-test/waveform-test.yaml
 ```
 
@@ -152,3 +152,24 @@ Then repeat steps 2 to 6 with that table, at that temperature, and list both ban
 ```
 python -I tools/gen_driver_tables.py LUT e1002_tables.h T26C=stock.bin,calm.bin T20C=stock_cold.bin,calm_cold.bin
 ```
+
+What we found doing this for four more bands on our unit (2026-12-19):
+
+- **Bands are 5 °C wide** on this chip: 25.5 and up, 20.5 to 25.0, 15.5 to 20.0, 10.5 to 15.0, 10.0 and below
+  (chip temperature, which reads about 1.5 °C above the room and rises about 2 °C after a full redraw).
+  A room at 23 to 24 °C puts the chip on the 25.0/25.5 edge, so plan on needing both neighbours.
+- **Getting the tables:** put the device somewhere cold (ours went on a balcony at 7 °C, on battery, still on
+  Wi-Fi) and trigger a redraw every minute while it cools. The driver logs each new band's table once.
+- **The test firmware can hold several pairs** (`gen_test_tables.py ... T26C=... T23C=... T18C=...`) and uses the
+  one whose built-in table the chip has loaded, so one flash covers a device that is warming up. A band lasts
+  only a few minutes while the device warms: start the tests as soon as the dry run names the band.
+- **The tables differ in structure, not only in timing.** In two of our bands row 2 carries part of the charge
+  balance and `build_calm.py` keeps it. In the 15.5 to 20.0 °C band row 2 is neutral and was dropped at first;
+  the calm test then left patches of one colour in different shades, depending on the colour before. Building
+  with `--keep-row2` fixed that (pass the same flag to `gen_driver_tables.py`: `T18C=stock.bin,calm.bin,--keep-row2`).
+  `--keep-rows12` (the shake as well) gave no further visible gain.
+- **Below 10.5 °C the built-in table asks for a slower frame rate** (rate code 2 instead of 3). ESPHome's init
+  writes a fixed PLL of 03, so its normal full redraw runs about 14 % short there (41.5 s instead of 48.5 s) and
+  looks paler. The replica and the calm table use the table's own rate.
+- **Hairlines:** in the calm test a thin line shows between a patch that was redrawn and a neighbour of the same
+  colour that was left alone. We saw it in the cold bands; a full redraw clears it.

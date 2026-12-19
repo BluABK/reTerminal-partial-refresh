@@ -1,10 +1,11 @@
 """Generate e1002_tables.h for the e1002_calm display driver.
 
-Usage: python -I gen_driver_tables.py TOOLS_DIR OUT.h NAME=STOCK.bin,CALM.bin [NAME=STOCK.bin,CALM.bin ...]
+Usage: python -I gen_driver_tables.py TOOLS_DIR OUT.h NAME=STOCK.bin,CALM.bin[,FLAG] [NAME=...]
 
 TOOLS_DIR is the tools folder of github.com/jonasniesner/epaper-lut-research (its codec and timing model).
 One NAME=... argument per temperature band: the built-in table as read from the chip in that band, and the calm
-table build_calm.py made from it. NAME must be a C identifier (for example T25C). The header goes next to
+table build_calm.py made from it. FLAG is the build_calm.py option the calm table was built with, if any
+(--keep-row2 or --keep-rows12). NAME must be a C identifier (for example T25C). The header goes next to
 your device YAML; it holds the panel vendor's waveform data, so keep it out of public repositories.
 """
 import hashlib, os, re, subprocess, sys, tempfile
@@ -33,7 +34,8 @@ def main():
     body, calls, seen = [], [], set()
     for spec in specs:
         name, files = spec.split("=", 1)
-        sp, cp = files.split(",", 1)
+        sp, cp, *flags = files.split(",")
+        assert all(f in ("--keep-row2", "--keep-rows12") for f in flags), flags
         assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), name
         stock, calm = open(sp, "rb").read(), open(cp, "rb").read()
         assert len(stock) == 800 and len(calm) == 800 and stock[:7] == calm[:7], name
@@ -41,7 +43,8 @@ def main():
         assert sha not in seen, "same built-in table twice"
         seen.add(sha)
         rails, vcom, rate = [s6.val(b) for b in stock[1:5]], s6.val(stock[5]), s6.val(stock[6])
-        assert all(0 < r < 64 for r in rails) and 0 < vcom < 64 and rate == 3, (name, rails, vcom, rate)
+        # Weak rails are 3.0 V + 0.1 V per code and never above the strong rails (15 V = code 120).
+        assert all(0 < r <= 120 for r in rails) and 0 < vcom < 64 and 0 <= rate <= 7, (name, rails, vcom, rate)
         fs, fc = s6.decode_table(stock).block_frames(), s6.decode_table(calm).block_frames()
         assert fs[4] == 0 and fs[7] == 0 and fc[4] == 0 and fc[7] == 0, "codes 4 (hold) and 7 must be empty slots"
         frames = fc["LUTC"]
@@ -51,15 +54,15 @@ def main():
         assert all(calm[96 + 88 * k + i] == 0xFF and stock[96 + 88 * k + i] == 0xFF for k in (4, 7) for i in range(87))
         assert bytes(8) not in calm and any(calm[:8]), "hang pattern"
         pwr = bytes([0x3F, 0x00] + rails)
-        r = lint.lint_s6(calm, "7.3", pwr, 0x03, cdi=0xFF, codes=COLOURS, busy_timeout=60, measured=None)
+        r = lint.lint_s6(calm, "7.3", pwr, rate, cdi=0xFF, codes=COLOURS, busy_timeout=60, measured=None)
         assert r["pass"], r["fail"]
         # The pairing: the calm table must be exactly what build_calm.py makes from this built-in table.
         with tempfile.TemporaryDirectory() as td:
             rebuilt = os.path.join(td, "calm.bin")
-            subprocess.run([sys.executable, "-I", os.path.join(HERE, "build_calm.py"), tools, sp, rebuilt],
+            subprocess.run([sys.executable, "-I", os.path.join(HERE, "build_calm.py"), tools, sp, rebuilt] + flags,
                            check=True, stdout=subprocess.DEVNULL)
             assert open(rebuilt, "rb").read() == calm, f"{name}: calm table is not built from this built-in table"
-        ms = round(timing.refresh_s(calm, "7.3", 0x03) * 1000)
+        ms = round(timing.refresh_s(calm, "7.3", rate) * 1000)
         body.append(f"// {name}: built-in table sha1 {sha}; calm table sha1 {hashlib.sha1(calm).hexdigest()}, {frames} frames = {ms} ms.\n"
                     + arr(f"STOCK_{name}", stock) + "\n" + arr(f"CALM_{name}", calm) + "\n"
                     + f"static const uint8_t PWR_{name}[6] = {{0x3F, 0x00, " + ", ".join(f"0x{r:02X}" for r in rails) + "};")

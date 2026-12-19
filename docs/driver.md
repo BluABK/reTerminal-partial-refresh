@@ -44,6 +44,7 @@ display:
 | `clk_pin`, `data_pin`, `cs_pin`, `dc_pin`, `reset_pin`, `busy_pin` | 7, 9, 10, 11, 12, 13 | GPIO numbers (plain numbers, not pin schemas). The defaults are the reTerminal E1002's wiring. |
 | `max_partials` | 8 | Calm redraws allowed between two normal full ones. `0`: always full. `unlimited`: never a full one for this reason. |
 | `max_changed_percent` | 40 | If more than this share of the pixels changes, do a normal full redraw. |
+| `full_refresh_on_band_change` | false | `true`: the first redraw after the chip moved to another temperature band is a full one. `false`: calm redraws carry on across bands. With `true`, a room that sits on a band edge gets a full redraw at every crossing, and each full redraw warms the chip back over the edge. |
 | `deep_sleep` | true | Put the chip to sleep after each redraw, as ESPHome's own driver does. |
 | `update_interval` | never | As for any display. A redraw takes 20 to 30 s, so do not go below a minute. |
 
@@ -62,7 +63,7 @@ Each time the display is updated, the driver compares the new picture with what 
   - not more than `max_changed_percent` of the pixels change;
   - the chip is revision `01 01 04`, and the table it loaded at reset matches one of the registered built-in
     tables byte for byte;
-  - the chip is in the same temperature band as at the previous calm redraw;
+  - with `full_refresh_on_band_change: true`: the chip is in the same temperature band as at the previous calm redraw;
   - the uploaded table reads back identical, twice.
 - **Normal full redraw** (the panel's own waveform, about 27 s, the whole screen flashes) otherwise. That
   includes the first redraw after every restart.

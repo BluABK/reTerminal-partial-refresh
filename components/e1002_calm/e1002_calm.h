@@ -16,7 +16,8 @@
 //   - the driver knows what is on the glass (a refresh of its own has succeeded since boot)
 //   - fewer than max_partials calm refreshes since the last full one, and no full refresh was requested
 //   - at most max_changed_percent of the pixels change
-//   - the chip is in the same temperature band as at the previous calm refresh (a new band starts with a full one)
+//   - with full_refresh_on_band_change: the chip is in the same temperature band as at the previous calm
+//     refresh (a new band then starts with a full one); without it, calm refreshes carry on across bands
 //   - the chip's revision is 01 01 04 and the table it loaded at reset equals, byte for byte, the built-in table
 //     the registered calm table was built from
 //   - the uploaded table reads back identical, twice
@@ -61,6 +62,7 @@ class E1002Calm : public display::DisplayBuffer {
   }
   void set_max_partials(int n) { this->max_partials_ = n; }
   void set_max_changed_percent(int p) { this->max_changed_percent_ = p; }
+  void set_full_on_band_change(bool b) { this->full_on_band_change_ = b; }
   void set_deep_sleep(bool on) { this->deep_sleep_ = on; }
 
   /// Register the tables of one temperature band. Call before setup(), i.e. from on_boot with priority 600.
@@ -132,6 +134,7 @@ class E1002Calm : public display::DisplayBuffer {
       busy_{GPIO_NUM_13};
   int max_partials_{8};
   int max_changed_percent_{40};
+  bool full_on_band_change_{false};
   bool deep_sleep_{false};
 
   Band bands_[MAX_BANDS];

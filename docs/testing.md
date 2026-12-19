@@ -85,10 +85,31 @@ So what is left of the previous digits after a calm redraw is about 1 % of the d
 different pages, close to the noise floor. The large left digits are red in one version, which fits the
 slightly darker red above.
 
+### 125 small calm redraws in a row
+
+A two-hour run with one calm redraw a minute on the normal page (the time in the header changes each minute,
+plus whatever values moved), with no full redraw in between. This is the everyday case rather than the
+worst case: the redraws seen ranged from about 80 to about 1,600 changed pixels.
+
+- **125 calm redraws, none failed.** The driver never fell back to a full redraw and never blocked calm
+  redraws. The last one took 19.4 s, the same as the first.
+- **The held black header bar, by webcam**, as brightness relative to the white bezel in the same shot, at
+  20 and at 125 redraws since the last full one:
+
+  | Part of the bar | After 20 | After 125 |
+  |---|---|---|
+  | Right | 0.182 | 0.180 |
+  | Left | 0.187 | 0.201 |
+
+- The right part did not change. The left part reads about 7 % brighter. In the picture it is a soft-edged
+  lighter patch that looks like a reflection of the room, but the camera was out of focus for this run and the
+  light was not controlled, so **a slight local greying is not ruled out**. Treat this as "no failure and no
+  obvious greying over 125", not as a measurement of the same quality as the 30-redraw test above.
+
 ## What has not been tested
 
-- **More than 30 calm redraws without a full one.** The table above gives no sign of a limit, but 30 is where
-  the data ends.
+- **More than 125 calm redraws without a full one**, and more than 30 under controlled light. Neither run
+  gives a sign of a limit, but that is where the data ends.
 - **Days and weeks.** Long-term effects need time, not tests.
 - **Other temperatures.** Everything was at one temperature band.
 - **Fine detail by instrument.** The webcam was not sharp enough for small text. Fringes on small text were

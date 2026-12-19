@@ -53,8 +53,11 @@ flashing redraw you would have had anyway.
 - **Held dark areas.** The research project measured, on its unit, that a chip reset around each update
   slightly lightens dark ink that is being held. This driver resets around every update, because the reset is
   what lets it check the temperature band. See [testing.md](testing.md) for what was measured here.
-- **Other temperature bands.** Only the table for the band the test unit sits in (chip at about 26 °C) has
-  been built and tested. A table for another band must go through the same test steps before it is used.
+- **Other temperature bands.** Five bands were built and tested on the test unit (chip at 9.5 to 27 °C); the
+  warmest had the long runs, the others one test each ([testing.md](testing.md)). The built-in tables differ
+  between bands in structure, not only in timing, so a table for another band must go through the same test
+  steps before it is used. In the colder bands the custom refresh leaves a hairline between redrawn and
+  untouched pixels of the same colour.
 - **The real voltages.** PWR and VDCS values are taken from the table header, following the pattern of the
   research project's unit, and confirmed only by "the built-in table gives the same picture and timing through
   this path". They were not measured.

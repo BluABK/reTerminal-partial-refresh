@@ -153,7 +153,7 @@ Then repeat steps 2 to 6 with that table, at that temperature, and list both ban
 python -I tools/gen_driver_tables.py LUT e1002_tables.h T26C=stock.bin,calm.bin T20C=stock_cold.bin,calm_cold.bin
 ```
 
-What we found doing this for four more bands on our unit (2026-12-19):
+What we found doing this for four more bands on our unit (2026-12-19; results in [testing.md](testing.md)):
 
 - **Bands are 5 °C wide** on this chip: 25.5 and up, 20.5 to 25.0, 15.5 to 20.0, 10.5 to 15.0, 10.0 and below
   (chip temperature, which reads about 1.5 °C above the room and rises about 2 °C after a full redraw).

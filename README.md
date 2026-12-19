@@ -23,8 +23,9 @@ whole-screen voltage swing are dropped.
   permanent marks. Nobody, including the panel's maker, supports what is done here. Long-term effects are
   unstudied. You use it at your own risk. [docs/safety.md](docs/safety.md) lists what the code does to stay
   safe and what remains unknown.
-- **It is tested on one unit**: controller revision `01 01 04`, at 25.5 to 26.5 °C. Other revisions and other
-  temperatures need their own tables and their own tests. The driver refuses to use a table on a chip or a
+- **It is tested on one unit**: controller revision `01 01 04`, in five temperature bands (chip at 9.5 to
+  27 °C; the chip keeps one built-in table per 5 °C band, and each needs its own custom table). Other
+  revisions and other temperatures need their own tables and their own tests. The driver refuses to use a table on a chip or a
   temperature band it was not built for, and falls back to normal redraws.
 - **The waveform tables are not in this repository.** They are the panel vendor's data. You read the built-in
   table out of your own panel and build the custom one from it with the tools here.
@@ -79,5 +80,5 @@ using it unattended.
 
 ## Status
 
-Working on the test unit since December 2026. See [docs/testing.md](docs/testing.md) for what has and has not
+Working on the test unit since December 2026, with tables for five temperature bands. See [docs/testing.md](docs/testing.md) for what has and has not
 been verified.

@@ -106,12 +106,61 @@ worst case: the redraws seen ranged from about 80 to about 1,600 changed pixels.
   light was not controlled, so **a slight local greying is not ruled out**. Treat this as "no failure and no
   obvious greying over 125", not as a measurement of the same quality as the 30-redraw test above.
 
+### Five temperature bands
+
+Everything above was done in one temperature band (chip at 25.5 °C and up). On 2026-12-19 the room cooled by
+one degree and showed why that is not enough, and four more bands were then captured, built and tested.
+
+**What went wrong first.** With the room at 23.8 °C the chip sat on the edge of its band (chip 25.0/25.5 °C).
+A full redraw warms the chip by about 2 °C, so the next redraws were calm; it then cooled to 25.0 °C, loaded the
+next band's table, for which there was no calm table, and did a full redraw, which warmed it again. With a
+redraw every minute and `max_partials: unlimited` that gave about one full redraw every other minute for seven
+hours (about 390). Two things came out of it: tables for the neighbouring bands, and calm redraws that carry
+on across a band change (`full_refresh_on_band_change`, [driver.md](driver.md)). A page that redraws every
+minute should also stop doing so when redraws come out full; the dashboard example does.
+
+**The bands on this unit** (chip temperature; it reads about 1.5 °C above the room):
+
+| Band | Built-in redraw | Calm redraw | Calm table keeps row 2 | Tested at |
+|---|---|---|---|---|
+| 25.5 °C and up | 26.6 s | 19.5 s | no (neutral) | 25.5 to 27 °C |
+| 20.5 to 25.0 °C | 27.9 s | 24.3 s | yes (carries charge) | 22.0 to 23.5 °C |
+| 15.5 to 20.0 °C | 29.0 s | 23.9 s | yes (by choice, see below) | 16 to 19 °C |
+| 10.5 to 15.0 °C | 41.3 s | 37.2 s | yes (carries charge) | 13.0 to 13.5 °C |
+| 10.0 °C and below | 41.5 s (48.2 s at the table's own rate) | 43.4 s | yes (carries charge) | 9.5 to 10.0 °C |
+
+Each band went through the test firmware's steps (dry run, built-in redraw, replica, calm) with the device
+cooled on a balcony at 7 °C and photographed afterwards. Times are measured; all are within 0.6 % of the
+model, always on the short side.
+
+- **Replica equals the built-in redraw** in time in every band where both run at the same frame rate (for
+  example 41.262 s against 41.267 s at 13 °C), so the voltages and VCOM taken from each table's header are
+  the ones the chip uses itself.
+- **Below 10.5 °C the built-in table asks for slower frames** (rate code 2). ESPHome's init fixes PLL at 03, so
+  its normal full redraw runs 14 % short there, and the patches it draws are visibly paler than the replica's,
+  which uses the table's own rate. The calm table uses the table's rate too.
+- **One band needed a second attempt.** At 15.5 to 20.0 °C row 2 of the built-in table is charge-neutral, and
+  the first calm table dropped it, as in the warm band. The calm test then showed patches of one colour in
+  different shades, depending on the colour they had before (clearest in yellow and green). Keeping row 2
+  (`build_calm.py --keep-row2`) made the stripes even. Keeping the shake as well (`--keep-rows12`, as long as
+  a full redraw) looked the same as keeping row 2 only.
+- **Hairlines in the cold bands.** In the calm box a thin line shows between a patch that was redrawn and a
+  neighbouring patch of the same colour that was left alone, and at 13 °C the untouched blue patch is a shade
+  darker than the redrawn blue around it. So in the cold the calm waveform does not land exactly on the shade
+  of the built-in one. A full redraw clears it. This was seen by eye and on phone photos at 10, 13 and 19 °C.
+- **The 20.5 to 25.0 °C band was photographed by webcam only**, out of focus: three matching boxes with even
+  stripes, but hairlines of that size would not show. This is the band a room at 19 to 23.5 °C uses.
+- **In use:** with all five tables the dashboard does calm redraws at a chip temperature of 22.5 to 25.0 °C,
+  where it did full ones before.
+
 ## What has not been tested
 
 - **More than 125 calm redraws without a full one**, and more than 30 under controlled light. Neither run
   gives a sign of a limit, but that is where the data ends.
 - **Days and weeks.** Long-term effects need time, not tests.
-- **Other temperatures.** Everything was at one temperature band.
+- **Long runs in the colder bands.** The 30- and 125-redraw runs were in the warmest band only. The other
+  four bands had the single-refresh tests above and, for 20.5 to 25.0 °C, an evening of normal use.
+- **Above 27 °C and below 9.5 °C chip temperature.** There may be more bands there; none has been seen.
 - **Fine detail by instrument.** The webcam was not sharp enough for small text. Fringes on small text were
   looked for by eye and on phone video only, and none were seen.
 - **Colour accuracy in absolute terms.** A webcam is not a colorimeter. The numbers compare calm against full

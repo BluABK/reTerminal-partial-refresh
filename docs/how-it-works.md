@@ -46,7 +46,9 @@ Each slot holds up to 8 rows. A row is a few phases (a drive level and a number 
 The values are stored in a scrambled bit order; the research project's codec handles that.
 
 The chip has several such tables in its one-time-programmable memory, one per temperature band, and loads the
-one for the current temperature at reset. It can also take a table from the host:
+one for the current temperature at reset. On the test unit the bands are 5 °C wide (five were seen between
+9.5 and 27 °C), and the tables differ in more than length: voltages, VCOM, the number of rows, whether row 2
+is charge-neutral, and below 10.5 °C the frame rate. It can also take a table from the host:
 
 - writing 800 bytes to register 0x20 uploads a table into volatile memory;
 - bit 7 of the second byte of the panel setting register (PSR, 0x00: `5F 69` becomes `5F E9`) tells the chip
@@ -80,6 +82,10 @@ VCOM swing). Their ready-made recipes refuse this table, so the builder here was
 `tools/build_calm.py` makes the custom table from the built-in one:
 
 - For each colour slot it keeps row 0's balancing pulse and rows 3 and up, unchanged, and drops rows 1 and 2.
+  That is the warmest band's table (25.5 °C and up), which the description above is of. In three of the four
+  colder bands row 2 is not charge-neutral (it is part of the slot's balance), so it is kept; in the fourth it
+  is neutral but had to be kept as well for even colours (`--keep-row2`). Row 1, the shake with the VCOM
+  swing, is dropped in every band.
 - It pads the front with idle frames so all slots end together.
 - The LUTC becomes one idle timeline: no VCOM swing, and the stock frame-rate code.
 - Slots 4 and 7 stay empty.

@@ -28,6 +28,8 @@ CAMERA = os.environ.get("E1002_CAMERA", "USB Live camera")
 OUT = os.environ.get("E1002_OUT", "variant-out")
 COLS = "KWYRBG"; CODE = {"K": 0, "W": 1, "Y": 2, "R": 3, "B": 5, "G": 6}
 
+FORCE_BAND = ""     # a range name from epd_calm_tables.h: run with that range's rails, VCOM and rate although the chip is in another
+
 class Band:
     def __init__(self, stock_path):
         self.src = open(stock_path, "rb").read()
@@ -122,7 +124,7 @@ async def _run(jobs, outdir, prime=True):
             ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "dshow", "-rtbufsize", "400M", "-video_size", "1920x1080", "-framerate", "30",
                                    "-i", "video=" + CAMERA, "-t", "100", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", vid], stdin=subprocess.PIPE)
             await asyncio.sleep(3.0)
-            await call(svc["run_variant"], {"table": table.hex(), "map_mid": m0, "map_right": m1, "cdi": 0x9F, "timeout_s": 90})
+            await call(svc["run_variant"], {"table": table.hex(), "map_mid": m0, "map_right": m1, "cdi": 0x9F, "timeout_s": 90, "band": FORCE_BAND})
             l = await wait_for(r"variant result|no refresh|busy, ignored|bad |upload check|read-back", 110, n0)
             await asyncio.sleep(2.5)
             try: ff.communicate(b"q", timeout=20)

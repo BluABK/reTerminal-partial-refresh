@@ -210,13 +210,35 @@ refresh time 21.6 s (the blue slot is now the longest). On the dashboard this is
 
 Limits of this result:
 
-- **One unit, one band, one evening.** The four colder bands still use the vendor's waveforms for changed
-  pixels; their rows are laid out differently and each needs the same work at its own temperature.
+- **One unit, one evening.** The three coldest bands still use the vendor's waveforms for changed pixels;
+  their rows are laid out differently and each needs the same work at its own temperature.
 - **Judged by a webcam** under room light. Blue and green are dark on this panel and the camera sees little
   colour in them; a deliberately crippled green did show up, a subtle shift might not. Look at your own panel.
 - **These are changes to the vendor's waveforms**, not selections from them as the calm table itself is. Every
   slot is still charge-balanced (the builder refuses anything else), but nothing is known about the long term.
 - Green still flickers (its forming train is 15 strong pulses); no shorter version held its colour.
+
+### The same for 20.5 to 25.0 °C
+
+This band's table is built differently (see the layout in [how-it-works.md](how-it-works.md)): every colour
+first gets the same 21 strong pulse pairs (row 2, kept in the calm table because it carries charge), and the
+colours' own trains differ from the warm band's. Worked out the same evening, **with the chip at 26.5 to 27 °C,
+so 1.5 to 2 °C above the band**: the test firmware was told to use this band's rails, VCOM and rate (`band`
+argument of `run_variant`). Read the results as "at the top of the band".
+
+| To | Change | Result against this band's calm table |
+|---|---|---|
+| all but green | row 2 left out, pre-pulse re-balanced | same colours; green got uneven without it and keeps it |
+| Black | the 15 weak-white/black pulse pairs before the black pushes left out | identical black, 1 to 2 swings (was about 48), flicker travel down about 90 % |
+| White | first train 30 → 8 repeats | very slightly warmer (as the warm band's), flicker travel down about 70 %. With none, and with a reset in front, white was clearly yellowish here: this band's last white rows have no kicks. |
+| Blue | kicks one frame instead of two | flicker travel down 60 to 80 %; blue from black and from white comes out a little lighter |
+| Red | only row 2 left out | flicker travel down about 55 %. Without the pauses (the warm band's trick) red drifted further from an untouched patch here, so they stay. |
+| Yellow | only row 2 left out | down about 20 % |
+| Green | nothing | a shorter row 2 saved little and cost evenness |
+
+Built with `build_calm.py --recipe=FILE` (the tracks as text; the file holds vendor waveform rows and is not in
+this repository). Refresh 24.0 s. In use on the dashboard since 2026-12-20. Not yet looked at with the chip
+inside the band, and not at its cold end, where pulses that were cut may be missed more.
 
 ### Trying variants
 
@@ -228,6 +250,8 @@ from rows written as text, checks charge balance and lint, runs prime and the va
 - Put the vendor's waveform in every other column and compare each variant with its neighbours in the same
   row. Light and glare differ across the panel by more than most of the effects you are looking for.
 - Run each comparison twice with the columns swapped. Some positions always read brighter.
+- `variant_lab.FORCE_BAND = "NAME"` runs a stored band's values while the chip is in another band. Use it only
+  a degree or two outside the band, and say so with the result.
 - Fix the camera's focus, gain and gamma, and do not compare numbers across settings. A webcam that refocuses
   whenever a program opens it needs something holding it open and setting the focus.
 - A one-frame pulse (20 ms) is shorter than a camera frame at 30 a second. Trust "flicker travel" over the

@@ -80,5 +80,5 @@ using it unattended.
 
 ## Status
 
-Working on the test unit since December 2026, with tables for five temperature bands. In the warmest band the changed pixels also use quieter versions of the white, blue, red and green waveforms (measured, optional, one unit). See [docs/testing.md](docs/testing.md) for what has and has not
+Working on the test unit since December 2026, with tables for five temperature bands. In the two warmest bands the changed pixels also use quieter versions of most colours' waveforms (measured, optional, one unit). See [docs/testing.md](docs/testing.md) for what has and has not
 been verified.

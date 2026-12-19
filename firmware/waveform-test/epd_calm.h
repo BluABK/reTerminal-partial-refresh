@@ -27,6 +27,8 @@
 //   - at most MAX_CUSTOM register-table refreshes per boot (200: a variant session is many short runs)
 //   - a table that arrives over the API has not been checked by this firmware for charge balance: the PC tool
 //     does that before sending; here only the header, the length and the read-back are checked
+//   - a variant run can be told to use another stored range's rails, VCOM and rate (argument band), for tuning
+//     a neighbouring range while the chip is a degree or two outside it; the chip is still identified first
 //   - park() at boot: wait for a running refresh, power off, reset, deep sleep
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
@@ -425,6 +427,7 @@ static uint8_t VT[800];
 static uint8_t VMAP[2][36];
 static uint8_t VCDI = 0x9F;
 static uint32_t VTIMEOUT = 60000;
+static char VBAND[16] = "";      // not empty: use this stored range's rails, VCOM and rate although the chip is in another range
 inline uint8_t px_variant(int x, int y) {
   int r = 0, c = 0;
   if (box_patch(x, y, BOX_M_X, &r, &c) == 2) return VMAP[0][r * 6 + c];
@@ -437,6 +440,15 @@ inline void do_variant() {
   if (custom_count >= MAX_CUSTOM) { ESP_LOGE(TAG, "limit reached"); return; }
   float temp = 0;
   if (!hw_reset() || !check_chip_and_band(&temp)) { ESP_LOGE(TAG, "checks failed: no refresh"); park("checks failed"); return; }
+  if (VBAND[0]) {
+    // Tuning a neighbouring range's waveforms while the chip is a degree or two outside it. The chip's own range
+    // was still identified above (revision and table check); only the register values and the table differ.
+    const TestBand *f = nullptr;
+    for (int i = 0; i < N_BANDS; i++) if (strcmp(BANDS[i].name, VBAND) == 0) f = &BANDS[i];
+    if (f == nullptr) { ESP_LOGE(TAG, "no stored range '%s'", VBAND); park("unknown range"); return; }
+    if (f != B) ESP_LOGW(TAG, "chip is in range '%s' at %.1f C; running with the values of range '%s' as asked", B->name, temp, f->name);
+    B = f;
+  }
   if (memcmp(VT, B->stock, 7) != 0) { ESP_LOGE(TAG, "variant table header is not this range's: no refresh"); park("wrong range"); return; }
   stock_init();
   if (!upload_table(VT, "variant", VCDI)) { park("upload check failed"); return; }
@@ -468,7 +480,7 @@ inline void start(int what) {
 }
 
 inline int hexv(char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1; }
-inline void start_variant(const std::string &hex, const std::string &m0, const std::string &m1, int cdi, int timeout_s) {
+inline void start_variant(const std::string &hex, const std::string &m0, const std::string &m1, int cdi, int timeout_s, const std::string &band) {
   if (hex.size() != 1600 || m0.size() != 36 || m1.size() != 36 || (cdi != 0x9F && cdi != 0xFF) || timeout_s < 5 || timeout_s > 120) {
     ESP_LOGE(TAG, "variant: bad arguments (%u %u %u)", (unsigned) hex.size(), (unsigned) m0.size(), (unsigned) m1.size()); return;
   }
@@ -484,6 +496,7 @@ inline void start_variant(const std::string &hex, const std::string &m0, const s
     if (a < 0 || a > 7 || b < 0 || b > 7) ok = false; else { VMAP[0][i] = (uint8_t) a; VMAP[1][i] = (uint8_t) b; }
   }
   VCDI = (uint8_t) cdi; VTIMEOUT = (uint32_t) timeout_s * 1000;
+  if (band.size() >= sizeof(VBAND)) ok = false; else strcpy(VBAND, band.c_str());
   if (!ok) { busy_flag.store(false); ESP_LOGE(TAG, "variant: bad characters"); return; }
   ESP_LOGI(TAG, "variant received, table fnv %08X", (unsigned) fnv(VT, 800));
   if (xTaskCreate(task_fn, "epdcalm", 8192, (void *) (intptr_t) VARIANT, 5, nullptr) != pdPASS) {

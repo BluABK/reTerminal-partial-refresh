@@ -1,6 +1,6 @@
 """Build the 'calm partial' table for the reTerminal E1002 from its own stock set.
 
-Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N] [--white-reset=N] [--blue-kick=F/E] [--red-no-pause] [--green-open=N]
+Usage: python -I build_calm.py <epaper-lut-research>/tools STOCK.bin CALM.bin [--keep-row2 | --keep-rows12] [--row2-repeats A,B] [--white-row3 N] [--white-from-black=N] [--white-reset=N] [--blue-kick=F/E] [--red-no-pause] [--green-open=N] [--recipe=FILE]
 
 --keep-row2 keeps row 2 even where it is charge-neutral (see below). Use it for a range where the calm table
 leaves the new colour dependent on the old one (patches of one colour that differ in shade in the calm test).
@@ -38,6 +38,13 @@ colour with a second train. With this option the opening has N repeats and the p
 change sign). Measured with N = 2: brightness and colour as the vendor's within what a webcam can tell, about a
 third of the flicker. With N = 0 or 1 the green depended more on the colour before. This changes the vendor's
 waveform. Test before use.
+--recipe=FILE takes whole tracks from a JSON file, for a band whose rows do not fit the options above:
+  {"K": [[M, RA, "A phases", RB, "B phases"], ...], "W": [...], ...}     colours K W Y R B G; others stay as built
+One list per row, in time order; phases are written as in this tool's printout ("W11 K2", "0" for level 0, at
+most three per group). The pre-pulse is not written: it is worked out so that the track's net charge is nearest
+zero (S or K, whichever is needed), and a track that cannot be balanced within half an S-frame is refused.
+A recipe is made by trying variants (tools/variant_lab.py). It holds rows of the vendor's waveform, so keep it
+private, like the tables. This changes the vendor's waveform. Test before use.
 
 Idea (after epaper-lut-research's S3 "flashing partial, no shake"), adapted to this panel's row structure:
   stock slot = row 0 (balancing pre-pulse + level-0 dwell), row 1 (S/K shake, with VCOM swing in the LUTC),
@@ -117,6 +124,9 @@ for a in sys.argv[4:]:
 CHANGED = set()   # slots whose track is deliberately not the vendor's
 RED = 3
 GREEN = 6
+RECIPE = None
+for a in sys.argv[4:]:
+    if a.startswith("--recipe="): RECIPE = a.split("=", 1)[1]
 GREEN_OPEN = None
 for a in sys.argv[4:]:
     if a.startswith("--green-open="):
@@ -228,6 +238,26 @@ if GREEN_OPEN is not None:
     CHANGED.add(GREEN)
     print("green slot: opening %d -> %d repeats, pre-pulse %s%d -> %s%d, %d frames, net charge %.2f"
           % (r.RB, GREEN_OPEN, nl(pre_of[GREEN][0]), pre_of[GREEN][1], lvl, n, s6.rows_frames(tracks[GREEN]), recipe.q_rows(tracks[GREEN], V)))
+if RECIPE is not None:
+    import json, re
+    P = s6.Phase
+    def phs(txt):
+        out = []
+        for tok in txt.split():
+            m = re.fullmatch(r"(SWK|SW|SK|WK|S|W|K|0)(\d+)", tok); assert m, "recipe phase '%s'" % tok
+            out.append(P("" if m.group(1) == "0" else m.group(1), int(m.group(2))))
+        assert len(out) <= 3, "more than three phases in a group: " + txt
+        return out + [P("", 0)] * (3 - len(out))
+    for letter, rws in json.load(open(RECIPE)).items():
+        k = {"K": 0, "W": 1, "Y": 2, "R": 3, "B": 5, "G": 6}[letter]
+        body = [s6.Row(int(M), int(RA), int(RB), phs(a) + phs(bb)) for M, RA, a, RB, bb in rws]
+        q = recipe.q_rows(body, V); n = int(round(abs(q))); lvl = "K" if q > 0 else "S"
+        assert n <= 500 and len(body) <= 7
+        pre = [] if n == 0 else [s6.Row(1, 1, 0, ([P(lvl, n)] if n <= 250 else [P(lvl, 250), P(lvl, n - 250)]) + [P("", 0)] * (5 if n <= 250 else 4))]
+        tracks[k] = pre + body
+        assert abs(recipe.q_rows(tracks[k], V)) <= 0.5, "recipe track %s: net charge %.2f" % (letter, recipe.q_rows(tracks[k], V))
+        CHANGED.add(k)
+        print("recipe %s: pre-pulse %s%d, %d frames, net charge %.2f" % (letter, lvl, n, s6.rows_frames(tracks[k]), recipe.q_rows(tracks[k], V)))
 L_new = max(s6.rows_frames(r) for r in tracks.values())
 stock_rate = s6.val(src[6])
 assert {r["rate"] for r in s6.lutc_rows_raw(src) if r["M"] and (r["RA"] or r["RB"])} == {stock_rate}, "stock LUTC rate codes"

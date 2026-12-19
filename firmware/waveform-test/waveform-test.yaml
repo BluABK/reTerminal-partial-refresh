@@ -34,8 +34,9 @@ api:
         map_right: string
         cdi: int
         timeout_s: int
+        band: string   # "" = the range the chip is in
       then:
-        - lambda: epdcalm::start_variant(table, map_mid, map_right, cdi, timeout_s);
+        - lambda: epdcalm::start_variant(table, map_mid, map_right, cdi, timeout_s, band);
     - action: prime
       then:
         - lambda: epdcalm::start(epdcalm::PRIME);

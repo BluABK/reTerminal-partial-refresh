@@ -230,15 +230,24 @@ argument of `run_variant`). Read the results as "at the top of the band".
 |---|---|---|
 | all but green | row 2 left out, pre-pulse re-balanced | same colours; green got uneven without it and keeps it |
 | Black | the 15 weak-white/black pulse pairs before the black pushes left out | identical black, 1 to 2 swings (was about 48), flicker travel down about 90 % |
-| White | first train 30 → 8 repeats | very slightly warmer (as the warm band's), flicker travel down about 70 %. With none, and with a reset in front, white was clearly yellowish here: this band's last white rows have no kicks. |
+| White | first train 30 → 15 repeats | same white within what the webcam can tell, about 32 swings (was about 73), flicker travel down about 60 %. With none, and with a reset in front, white was clearly yellowish here: this band's last white rows have no kicks. See the note on 8 repeats below. |
 | Blue | kicks one frame instead of two | flicker travel down 60 to 80 %; blue from black and from white comes out a little lighter |
 | Red | only row 2 left out | flicker travel down about 55 %. Without the pauses (the warm band's trick) red drifted further from an untouched patch here, so they stay. |
 | Yellow | only row 2 left out | down about 20 % |
 | Green | nothing | a shorter row 2 saved little and cost evenness |
 
 Built with `build_calm.py --recipe=FILE` (the tracks as text; the file holds vendor waveform rows and is not in
-this repository). Refresh 24.0 s. In use on the dashboard since 2026-12-20. Not yet looked at with the chip
-inside the band, and not at its cold end, where pulses that were cut may be missed more.
+this repository). Refresh 24.0 s. In use on the dashboard since 2026-12-20.
+
+**Inside the band the white needed more repeats.** The first version had 8 repeats of the white train, which
+at 26.5 to 27 °C measured only slightly warmer than the vendor's white. After 18 hours of use with the chip down
+to 22.5 to 23.5 °C, every place where something had been erased (around the clock digits, in the rain graphs)
+was faintly yellow against the untouched white. Measured at 23.5 °C with the vendor's white beside each variant
+(yellowness difference, mean over the six starting colours): 8 repeats +5, 12 repeats +1 to +2, 15 repeats
+0 to +1, 20 repeats +1, 30 repeats 0. The table now has 15. So: a cut that is fine 2 °C above a band can be too
+much inside it, and the test has to be repeated at the band's own temperature. The other colours looked right
+on the dashboard at 23 °C; they have not been re-measured there, and nothing has been checked at the band's
+cold end (20.5 °C).
 
 ### Trying variants
 

@@ -16,6 +16,7 @@ CONF_MAX_PARTIALS = "max_partials"
 CONF_MAX_CHANGED_PERCENT = "max_changed_percent"
 CONF_FULL_ON_BAND_CHANGE = "full_refresh_on_band_change"
 CONF_DEEP_SLEEP = "deep_sleep"
+CONF_REDRIVE_NEIGHBOURS = "redrive_neighbours"
 
 e1002_calm_ns = cg.esphome_ns.namespace("e1002_calm")
 E1002Calm = e1002_calm_ns.class_("E1002Calm", display.DisplayBuffer)
@@ -46,6 +47,9 @@ CONFIG_SCHEMA = display.FULL_DISPLAY_SCHEMA.extend(
         # Put the controller into deep sleep after each refresh, as ESPHome's own driver does. BUSY reads low
         # in deep sleep, so the driver then waits a minute at boot before its first refresh.
         cv.Optional(CONF_DEEP_SLEEP, default=True): cv.boolean,
+        # EXPERIMENT. true: in a calm refresh, unchanged pixels that touch a changed pixel are driven to their own
+        # colour again, against the thin outlines that erased shapes leave behind. Those pixels flicker too.
+        cv.Optional(CONF_REDRIVE_NEIGHBOURS, default=False): cv.boolean,
     }
 ).extend(cv.polling_component_schema("never"))
 
@@ -69,3 +73,4 @@ async def to_code(config):
     cg.add(var.set_max_changed_percent(config[CONF_MAX_CHANGED_PERCENT]))
     cg.add(var.set_full_on_band_change(config[CONF_FULL_ON_BAND_CHANGE]))
     cg.add(var.set_deep_sleep(config[CONF_DEEP_SLEEP]))
+    cg.add(var.set_redrive_neighbours(config[CONF_REDRIVE_NEIGHBOURS]))

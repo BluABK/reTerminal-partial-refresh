@@ -479,6 +479,18 @@ void E1002Calm::send_frame_(bool partial) {
   this->wbyte_(0x10);
   gpio_set_level(this->dc_, 1);
   size_t i = 0;
+  auto changed_at = [this](int x, int y) -> bool {
+    if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return false;
+    const size_t j = (size_t) y * (WIDTH / 2) + (size_t) (x / 2);
+    const uint8_t d = this->tx_[j] ^ this->shown_[j];
+    return (d & ((x & 1) ? 0x0F : 0xF0)) != 0;
+  };
+  auto near_changed = [&changed_at](int x, int y) -> bool {
+    for (int dy = -1; dy <= 1; dy++)
+      for (int dx = -1; dx <= 1; dx++)
+        if ((dx || dy) && changed_at(x + dx, y + dy)) return true;
+    return false;
+  };
   for (int y = 0; y < HEIGHT; y++) {
     for (int x = 0; x < WIDTH; x += 2, i++) {
       uint8_t t = this->tx_[i];
@@ -486,6 +498,13 @@ void E1002Calm::send_frame_(bool partial) {
         const uint8_t s = this->shown_[i];
         uint8_t hi = ((t ^ s) & 0xF0) ? (t >> 4) : HOLD;
         uint8_t lo = ((t ^ s) & 0x0F) ? (t & 0x0F) : HOLD;
+        if (this->redrive_neighbours_) {
+          // An unchanged pixel that touches a changed one (also diagonally) is driven to its own colour again.
+          // Without this a changed pixel next to a held one sees a weaker field along that side, and a thin
+          // line of the old colour stays there: the outline of an erased digit.
+          if (hi == HOLD && near_changed(x, y)) hi = t >> 4;
+          if (lo == HOLD && near_changed(x + 1, y)) lo = t & 0x0F;
+        }
         if (this->wfk_) {            // black (0) -> white (1): the short waveform in slot 7
           if (hi == 1 && (s >> 4) == 0) hi = 7;
           if (lo == 1 && (s & 0x0F) == 0) lo = 7;

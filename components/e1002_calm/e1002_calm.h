@@ -63,6 +63,7 @@ class E1002Calm : public display::DisplayBuffer {
   }
   void set_max_partials(int n) { this->max_partials_ = n; }
   void set_max_changed_percent(int p) { this->max_changed_percent_ = p; }
+  void set_redrive_neighbours(bool b) { this->redrive_neighbours_ = b; }
   void set_full_on_band_change(bool b) { this->full_on_band_change_ = b; }
   void set_deep_sleep(bool on) { this->deep_sleep_ = on; }
 
@@ -135,6 +136,7 @@ class E1002Calm : public display::DisplayBuffer {
       busy_{GPIO_NUM_13};
   int max_partials_{8};
   int max_changed_percent_{40};
+  bool redrive_neighbours_{false};   // calm refresh: also drive unchanged pixels that touch a changed one
   bool full_on_band_change_{false};
   bool wfk_{false};              // task: this frame uses slot 7 for black -> white
   bool deep_sleep_{false};
